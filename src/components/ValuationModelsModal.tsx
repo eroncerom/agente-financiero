@@ -56,6 +56,17 @@ export const ValuationModelsModal: React.FC<ValuationModelsModalProps> = ({
   const [activeTab, setActiveTab] = useState<'all' | 'models' | 'consensus'>('all');
 
   useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
+  useEffect(() => {
     if (!isOpen || !ticker) return;
 
     if (companyName) setResolvedName(companyName);
