@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { WatchlistItem, Currency } from '../types';
 import { ValuationModelsModal } from './ValuationModelsModal';
+import { useLiveQuotes } from '../context/LiveQuotesContext';
 
 interface WatchlistFullModalProps {
   isOpen: boolean;
@@ -51,6 +52,7 @@ export const WatchlistFullModal: React.FC<WatchlistFullModalProps> = ({
   onAuditInCentralPillar,
   onRefresh
 }) => {
+  const { getLivePrice, getLiveCurrency } = useLiveQuotes();
   const [filterText, setFilterText] = useState('');
   const [selectedTickerForValuation, setSelectedTickerForValuation] = useState<string | null>(null);
 
@@ -84,7 +86,10 @@ export const WatchlistFullModal: React.FC<WatchlistFullModalProps> = ({
   });
 
   const mosOpportunityItems = watchlist.filter(
-    (item) => item.techo_mos && item.current_price <= item.techo_mos
+    (item) => {
+      const liveP = getLivePrice(item.ticker, item.current_price);
+      return Boolean(item.techo_mos && liveP <= item.techo_mos);
+    }
   );
 
   return (
@@ -193,11 +198,14 @@ export const WatchlistFullModal: React.FC<WatchlistFullModalProps> = ({
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {filteredWatchlist.map((item) => {
-                const isPos = item.change_since_added_pct >= 0;
-                const diffPct = item.change_since_added_pct;
-                const diffAmount = item.change_since_added_amount;
-                const isMoSEntry = Boolean(item.techo_mos && item.current_price <= item.techo_mos);
-                const mosDiscountPct = item.techo_mos ? Math.round(((item.techo_mos - item.current_price) / item.techo_mos) * 100) : 0;
+                const livePrice = getLivePrice(item.ticker, item.current_price);
+                const itemCurr = getLiveCurrency(item.ticker, item.currency || (item.ticker.endsWith('.MC') ? 'EUR' : 'USD'));
+                const itemSym = itemCurr === 'EUR' ? '€' : '$';
+                const diffAmount = item.added_price > 0 ? Number((livePrice - item.added_price).toFixed(2)) : item.change_since_added_amount;
+                const diffPct = item.added_price > 0 ? Number((((livePrice - item.added_price) / item.added_price) * 100).toFixed(2)) : item.change_since_added_pct;
+                const isPos = diffPct >= 0;
+                const isMoSEntry = Boolean(item.techo_mos && livePrice <= item.techo_mos);
+                const mosDiscountPct = item.techo_mos ? Math.round(((item.techo_mos - livePrice) / item.techo_mos) * 100) : 0;
 
                 return (
                   <div
@@ -219,7 +227,7 @@ export const WatchlistFullModal: React.FC<WatchlistFullModalProps> = ({
                           {item.ticker}
                         </span>
                         <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-slate-800 border border-slate-700 text-slate-300 uppercase shrink-0">
-                          {item.currency}
+                          {itemCurr}
                         </span>
                         <span className="text-xs text-slate-300 truncate font-semibold" title={item.company_name}>
                           {item.company_name}
@@ -227,7 +235,7 @@ export const WatchlistFullModal: React.FC<WatchlistFullModalProps> = ({
                         {isMoSEntry && (
                           <span
                             className="text-[9px] font-black px-1.5 py-0.2 rounded-full bg-emerald-400 text-slate-950 uppercase tracking-wider flex items-center space-x-0.5 shrink-0 animate-pulse"
-                            title={`Cotiza a $${item.current_price.toFixed(2)}, bajo el techo MoS de $${item.techo_mos?.toFixed(2)}`}
+                            title={`Cotiza a ${itemSym}${livePrice.toFixed(2)}, bajo el techo MoS de ${itemSym}${item.techo_mos?.toFixed(2)}`}
                           >
                             <Zap className="w-2.5 h-2.5 fill-current" />
                             <span>MoS -{mosDiscountPct}%</span>
@@ -275,9 +283,9 @@ export const WatchlistFullModal: React.FC<WatchlistFullModalProps> = ({
                               onBuyTrade({
                                 ticker: item.ticker,
                                 companyName: item.company_name,
-                                buyPrice: item.current_price,
-                                fairValue: item.fair_value || item.current_price,
-                                currency: item.currency
+                                buyPrice: livePrice,
+                                fairValue: item.fair_value || livePrice,
+                                currency: itemCurr
                               });
                             }}
                             className={`p-1.5 rounded-lg transition-colors ${
@@ -312,11 +320,11 @@ export const WatchlistFullModal: React.FC<WatchlistFullModalProps> = ({
                       <div className="flex items-center space-x-3 text-[11px]">
                         <span>
                           <span className="text-slate-400 text-[10px]">Añadido: </span>
-                          <strong className="text-slate-100 font-bold">${item.added_price.toFixed(2)}</strong>
+                          <strong className="text-slate-100 font-bold">{itemSym}{item.added_price.toFixed(2)}</strong>
                         </span>
                         <span>
                           <span className="text-slate-400 text-[10px]">Actual: </span>
-                          <strong className="text-slate-100 font-bold">${item.current_price.toFixed(2)}</strong>
+                          <strong className="text-slate-100 font-bold">{itemSym}{livePrice.toFixed(2)}</strong>
                         </span>
                       </div>
 
@@ -329,22 +337,22 @@ export const WatchlistFullModal: React.FC<WatchlistFullModalProps> = ({
                           }`}
                         >
                           {isPos ? <TrendingUp className="w-3 h-3 inline" /> : <TrendingDown className="w-3 h-3 inline" />}
-                          <span>{isPos ? '+' : ''}${diffAmount.toFixed(2)} ({isPos ? '+' : ''}{diffPct.toFixed(1)}%)</span>
+                          <span>{isPos ? '+' : ''}{itemSym}{diffAmount.toFixed(2)} ({isPos ? '+' : ''}{diffPct.toFixed(1)}%)</span>
                         </span>
 
                         {item.techo_mos && (
                           <span
                             className={`text-[9px] font-bold px-1.5 py-0.5 rounded border ${
-                              item.current_price <= item.techo_mos
+                              livePrice <= item.techo_mos
                                 ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                                : item.fair_value && item.current_price <= item.fair_value
+                                : item.fair_value && livePrice <= item.fair_value
                                 ? 'bg-accentSky/10 text-accentSky border-accentSky/30'
                                 : 'bg-amber-500/10 text-amber-400 border-amber-500/30'
                             }`}
                           >
-                            {item.current_price <= item.techo_mos
+                            {livePrice <= item.techo_mos
                               ? 'Bajo MoS'
-                              : item.fair_value && item.current_price <= item.fair_value
+                              : item.fair_value && livePrice <= item.fair_value
                               ? 'Valor Justo'
                               : 'Sobreprecio'}
                           </span>
@@ -358,10 +366,10 @@ export const WatchlistFullModal: React.FC<WatchlistFullModalProps> = ({
                               setSelectedTickerForValuation(item.ticker);
                             }}
                             className="text-[9px] font-bold font-mono px-1.5 py-0.5 rounded border bg-slate-800/80 border-slate-700 text-accentSky hover:bg-accentSky/15 hover:border-accentSky/40 transition flex items-center space-x-1"
-                            title={`Fair Value (Consenso Analistas): $${item.fair_value.toFixed(2)} - Click para ver desglose`}
+                            title={`Fair Value: ${itemSym}${item.fair_value.toFixed(2)} - Click para ver desglose`}
                           >
                             <SlidersHorizontal className="w-2.5 h-2.5 opacity-80" />
-                            <span>${item.fair_value.toFixed(1)}</span>
+                            <span>{itemSym}{item.fair_value.toFixed(1)}</span>
                           </button>
                         ) : null}
                       </div>

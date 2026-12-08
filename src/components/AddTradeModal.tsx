@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { X, Plus, DollarSign, Calculator, RefreshCw, ArrowRightLeft, Target } from 'lucide-react';
+import { X, Plus, DollarSign, Calculator, RefreshCw, ArrowRightLeft, Target, CheckCircle2 } from 'lucide-react';
 import { Currency } from '../types';
 import { calculatePrudentTargetExit } from '../utils/valuation';
+import { useLiveQuotes } from '../context/LiveQuotesContext';
 
 interface AddTradeModalProps {
   isOpen: boolean;
@@ -19,6 +20,7 @@ interface AddTradeModalProps {
 }
 
 export const AddTradeModal: React.FC<AddTradeModalProps> = ({ isOpen, onClose, onTradeAdded, initialData }) => {
+  const { updateLiveQuote, getLivePrice, getLiveCurrency } = useLiveQuotes();
   // Modo de introducción: 'AMOUNT' (Por importe €) o 'SHARES' (Por nº de acciones)
   const [inputMode, setInputMode] = useState<'AMOUNT' | 'SHARES'>('AMOUNT');
 
@@ -120,9 +122,18 @@ export const AddTradeModal: React.FC<AddTradeModalProps> = ({ isOpen, onClose, o
         setFiftyTwoWeekHigh(h52);
 
         if (data.price) {
+          const resolvedCurr: Currency = data.currency === 'EUR' ? 'EUR' : (data.currency === 'USD' ? 'USD' : (t.endsWith('.MC') ? 'EUR' : currency));
+          updateLiveQuote(t, {
+            price: data.price,
+            currency: resolvedCurr,
+            fxEurUsd: data.fx_eur_usd,
+            high52: h52,
+            low52: data.fifty_two_week_low,
+            fairValue: fv
+          });
           setQuoteInfo({
             nativePrice: data.price,
-            nativeCurrency: data.currency,
+            nativeCurrency: resolvedCurr,
             eurRate: data.fx_eur_usd,
             priceEur: data.price_eur
           });
@@ -143,8 +154,10 @@ export const AddTradeModal: React.FC<AddTradeModalProps> = ({ isOpen, onClose, o
           }
         }
 
-        if (data.currency) {
-          setCurrency(data.currency as Currency);
+        if (data.currency === 'EUR' || data.currency === 'USD') {
+          setCurrency(data.currency);
+        } else if (t.endsWith('.MC')) {
+          setCurrency('EUR');
         }
       }
     } catch {
@@ -158,20 +171,23 @@ export const AddTradeModal: React.FC<AddTradeModalProps> = ({ isOpen, onClose, o
   useEffect(() => {
     if (isOpen && initialData) {
       setIsExitManuallyEdited(false);
+      setQuoteInfo(null);
       const initTicker = (initialData.ticker || '').trim().toUpperCase();
       if (initTicker) setTicker(initTicker);
       if (initialData.companyName) setCompanyName(initialData.companyName);
-      if (initialData.currency) setCurrency(initialData.currency);
+      const resolvedInitCurr = getLiveCurrency(initTicker, initialData.currency || 'USD');
+      setCurrency(resolvedInitCurr);
       if (initialData.fairValue) setFundamentalFairValue(initialData.fairValue);
       if (initialData.high52) setFiftyTwoWeekHigh(initialData.high52);
 
+      const resolvedInitPrice = getLivePrice(initTicker, initialData.buyPrice || 0);
       const prudentInit = initialData.targetExitPrice
         ? initialData.targetExitPrice.toFixed(2)
-        : calculatePrudentTargetExit(initialData.buyPrice, initialData.high52, initialData.fairValue);
+        : calculatePrudentTargetExit(resolvedInitPrice > 0 ? resolvedInitPrice : initialData.buyPrice, initialData.high52, initialData.fairValue);
       if (prudentInit) setTargetExitPrice(prudentInit);
 
-      if (initialData.buyPrice && initialData.buyPrice > 0) {
-        setBuyPrice(initialData.buyPrice.toString());
+      if (resolvedInitPrice > 0) {
+        setBuyPrice(resolvedInitPrice.toString());
       }
       if (initTicker) {
         // Consultar siempre la cotización en vivo al abrir el modal para evitar precios cacheados desfasados
@@ -328,6 +344,7 @@ export const AddTradeModal: React.FC<AddTradeModalProps> = ({ isOpen, onClose, o
               <label className="text-textSecondary block mb-1 font-medium">Ticker del Activo *</label>
               <div className="relative">
                 <input
+                  data-testid="add-trade-ticker-input"
                   type="text"
                   placeholder="Ej: VZ, AAPL, ASML"
                   value={ticker}
@@ -352,9 +369,10 @@ export const AddTradeModal: React.FC<AddTradeModalProps> = ({ isOpen, onClose, o
 
             <div>
               <label className="text-textSecondary block mb-1 font-medium">Divisa de Inversión *</label>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-2" data-testid="add-trade-currency-selector" data-currency={currency}>
                 <button
                   type="button"
+                  data-testid="add-trade-currency-eur"
                   onClick={() => setCurrency('EUR')}
                   className={`py-2 rounded-lg font-bold border transition ${
                     currency === 'EUR'
@@ -366,6 +384,7 @@ export const AddTradeModal: React.FC<AddTradeModalProps> = ({ isOpen, onClose, o
                 </button>
                 <button
                   type="button"
+                  data-testid="add-trade-currency-usd"
                   onClick={() => setCurrency('USD')}
                   className={`py-2 rounded-lg font-bold border transition ${
                     currency === 'USD'
@@ -416,17 +435,27 @@ export const AddTradeModal: React.FC<AddTradeModalProps> = ({ isOpen, onClose, o
               </div>
 
               <div>
-                <label className="text-textPrimary block mb-1 font-bold flex items-center justify-between">
+                <label className="text-textPrimary block mb-1 font-bold flex items-center justify-between gap-1">
                   <span>Precio de la Acción ({sym}) *</span>
-                  {quoteInfo?.nativePrice && (
-                    <span className="text-[10px] text-textSecondary font-mono font-normal">
-                      Mercado: {quoteInfo.nativeCurrency === 'USD' ? `$${quoteInfo.nativePrice}` : `€${quoteInfo.nativePrice}`}
+                  {isLoadingQuote ? (
+                    <span className="text-[10px] text-accentSky font-mono font-normal animate-pulse">
+                      Verificando...
                     </span>
-                  )}
+                  ) : quoteInfo?.nativePrice ? (
+                    <span
+                      data-testid="add-trade-live-verified-badge"
+                      className="inline-flex items-center space-x-1 text-[10px] text-statusGreen bg-statusGreen/10 border border-statusGreen/30 px-1.5 py-0.5 rounded font-semibold"
+                      title={`Cotización en vivo verificada: ${quoteInfo.nativeCurrency === 'USD' ? `$${quoteInfo.nativePrice}` : `€${quoteInfo.nativePrice}`}`}
+                    >
+                      <CheckCircle2 className="w-3 h-3" />
+                      <span>Precio en vivo verificado</span>
+                    </span>
+                  ) : null}
                 </label>
                 <div className="relative">
                   <span className="absolute left-3 top-2.5 font-bold text-textSecondary font-mono">{sym}</span>
                   <input
+                    data-testid="add-trade-price-input"
                     type="number"
                     step="any"
                     min="0.0001"
@@ -457,10 +486,22 @@ export const AddTradeModal: React.FC<AddTradeModalProps> = ({ isOpen, onClose, o
               </div>
 
               <div>
-                <label className="text-textPrimary block mb-1 font-bold">Precio Unitario ({sym}) *</label>
+                <label className="text-textPrimary block mb-1 font-bold flex items-center justify-between gap-1">
+                  <span>Precio Unitario ({sym}) *</span>
+                  {quoteInfo?.nativePrice && (
+                    <span
+                      data-testid="add-trade-live-verified-badge"
+                      className="inline-flex items-center space-x-1 text-[10px] text-statusGreen bg-statusGreen/10 border border-statusGreen/30 px-1.5 py-0.5 rounded font-semibold"
+                    >
+                      <CheckCircle2 className="w-3 h-3" />
+                      <span>Precio en vivo verificado</span>
+                    </span>
+                  )}
+                </label>
                 <div className="relative">
                   <span className="absolute left-3 top-2.5 font-bold text-textSecondary font-mono">{sym}</span>
                   <input
+                    data-testid="add-trade-price-input"
                     type="number"
                     step="any"
                     min="0.0001"

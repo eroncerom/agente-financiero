@@ -12,6 +12,7 @@ import {
 import { StockPriceChart } from './StockPriceChart';
 import { Currency, ValuationModel11Item, ValuationModels11Summary, AnalystConsensusDetail } from '../types';
 import { ValuationModelsModal } from './ValuationModelsModal';
+import { useLiveQuotes } from '../context/LiveQuotesContext';
 
 export interface SearchAssetItem {
   ticker: string;
@@ -73,6 +74,7 @@ export const AssetSearchModal: React.FC<AssetSearchModalProps> = ({
   onOpenFinancialDeepDive,
   isAuditing = false
 }) => {
+  const { updateLiveQuote, getLivePrice, getLiveCurrency } = useLiveQuotes();
   const [quote, setQuote] = useState<QuoteDetail | null>(null);
   const [isLoadingQuote, setIsLoadingQuote] = useState(false);
   const [isValuationModelsOpen, setIsValuationModelsOpen] = useState(false);
@@ -92,6 +94,15 @@ export const AssetSearchModal: React.FC<AssetSearchModalProps> = ({
           const json = await res.json();
           if (isMounted) {
             setQuote(json);
+            if (json?.price && json.price > 0) {
+              updateLiveQuote(asset.ticker, {
+                price: json.price,
+                currency: json.currency || asset.currency,
+                high52: json.fifty_two_week_high,
+                low52: json.fifty_two_week_low,
+                fairValue: json.fair_value
+              });
+            }
           }
         }
       } catch (err) {
@@ -122,8 +133,11 @@ export const AssetSearchModal: React.FC<AssetSearchModalProps> = ({
 
   if (!isOpen || !asset) return null;
 
-  const currentPrice = quote?.price ?? asset.price ?? 0;
-  const currency = (quote?.currency || asset.currency || 'USD') as Currency;
+  const currentPrice = getLivePrice(asset.ticker, quote?.price ?? asset.price ?? 0);
+  const currency = getLiveCurrency(
+    asset.ticker,
+    ((quote?.currency || asset.currency || 'USD') === 'EUR' || asset.ticker.toUpperCase().endsWith('.MC') ? 'EUR' : 'USD') as Currency
+  );
   const sym = currency === 'EUR' ? '€' : '$';
   const companyName = quote?.name || asset.name || asset.ticker;
   const low52 = quote?.fifty_two_week_low;

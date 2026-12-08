@@ -16,6 +16,7 @@ import {
   Calculator
 } from 'lucide-react';
 import { AnalystConsensusDetail, ValuationModel11Item, ValuationModels11Summary } from '../types';
+import { useLiveQuotes } from '../context/LiveQuotesContext';
 
 interface ValuationModelsModalProps {
   isOpen: boolean;
@@ -42,6 +43,7 @@ export const ValuationModelsModal: React.FC<ValuationModelsModalProps> = ({
   initialModels,
   initialSummary
 }) => {
+  const { updateLiveQuote, getLivePrice, getLiveCurrency } = useLiveQuotes();
   const [consensus, setConsensus] = useState<AnalystConsensusDetail | null>(initialConsensus || null);
   const [models, setModels] = useState<ValuationModel11Item[]>(initialModels || []);
   const [summary, setSummary] = useState<ValuationModels11Summary | null>(initialSummary || null);
@@ -84,7 +86,14 @@ export const ValuationModelsModal: React.FC<ValuationModelsModalProps> = ({
         if (cancelled || !data) return;
         if (data.consenso_analistas) setConsensus(data.consenso_analistas);
         if (data.nombre) setResolvedName(data.nombre);
-        if (data.precio_cierre_P0) setResolvedP0(data.precio_cierre_P0);
+        if (data.precio_cierre_P0) {
+          setResolvedP0(data.precio_cierre_P0);
+          updateLiveQuote(ticker, {
+            price: data.precio_cierre_P0,
+            currency: data.currency || (data.currency_symbol === '€' || ticker.toUpperCase().endsWith('.MC') ? 'EUR' : 'USD'),
+            fairValue: data.valor_intrinseco || data.resumen_valoracion_11?.fair_value_multimodelo || data.fair_value_teorico
+          });
+        }
         if (data.fair_value_teorico) setResolvedFV(data.fair_value_teorico);
         if (data.currency_symbol) setResolvedSym(data.currency_symbol);
         if (data.modelos_valoracion_11) setModels(data.modelos_valoracion_11);
@@ -105,7 +114,12 @@ export const ValuationModelsModal: React.FC<ValuationModelsModalProps> = ({
 
   if (!isOpen) return null;
 
-  const p0 = resolvedP0 || 0;
+  const p0 = getLivePrice(ticker, resolvedP0 || 0);
+  const resolvedCurrency = getLiveCurrency(
+    ticker,
+    resolvedSym === '€' || ticker.toUpperCase().endsWith('.MC') ? 'EUR' : 'USD'
+  );
+  const displaySym = resolvedCurrency === 'EUR' ? '€' : '$';
   const targetMean = consensus?.target_mean || resolvedFV || p0;
   const targetMedian = consensus?.target_median || targetMean;
   const targetLow = consensus?.target_low || Number((targetMean * 0.80).toFixed(2));
@@ -218,11 +232,11 @@ export const ValuationModelsModal: React.FC<ValuationModelsModalProps> = ({
             <div className="text-[11px] font-semibold uppercase tracking-wider text-blue-300 flex items-center gap-1">
               <Sparkles className="w-3.5 h-3.5" /> Valor Intrínseco (DCF)
             </div>
-            <div className="text-2xl font-black text-white mt-0.5 font-mono">
-              {resolvedSym}{finalIntrinsic.toFixed(2)}
+            <div data-testid="valuation-modal-fair-value" className="text-2xl font-black text-white mt-0.5 font-mono">
+              {displaySym}{finalIntrinsic.toFixed(2)}
             </div>
             <div className="text-[11px] text-blue-300/80 mt-0.5 font-mono">
-              Rango: {resolvedSym}{(summary?.min_limpio || finalIntrinsic * 0.85).toFixed(0)} – {resolvedSym}{(summary?.max_limpio || finalIntrinsic * 1.15).toFixed(0)}
+              Rango: {displaySym}{(summary?.min_limpio || finalIntrinsic * 0.85).toFixed(0)} – {displaySym}{(summary?.max_limpio || finalIntrinsic * 1.15).toFixed(0)}
             </div>
           </div>
 
@@ -257,8 +271,8 @@ export const ValuationModelsModal: React.FC<ValuationModelsModalProps> = ({
             <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
               Precio Actual (P₀)
             </div>
-            <div className="text-2xl font-bold text-slate-100 mt-0.5 font-mono">
-              {resolvedSym}{p0.toFixed(2)}
+            <div data-testid="valuation-modal-price" className="text-2xl font-bold text-slate-100 mt-0.5 font-mono">
+              {displaySym}{p0.toFixed(2)}
             </div>
             <div className={`text-[11px] font-semibold mt-0.5 flex items-center gap-0.5 ${p0 <= finalIntrinsic ? 'text-emerald-400' : 'text-amber-400'}`}>
               {p0 <= finalIntrinsic ? <ArrowUpRight className="w-3.5 h-3.5" /> : <ArrowDownRight className="w-3.5 h-3.5" />}

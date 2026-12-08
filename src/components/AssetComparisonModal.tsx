@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { Pilar1Result } from '../types';
 import { ValuationModelsModal } from './ValuationModelsModal';
+import { useLiveQuotes } from '../context/LiveQuotesContext';
 
 interface AssetComparisonModalProps {
   isOpen: boolean;
@@ -35,6 +36,7 @@ export const AssetComparisonModal: React.FC<AssetComparisonModalProps> = ({
   onBuyTrade,
   onAddToWatchlist
 }) => {
+  const { updateLiveQuote, getLivePrice, getLiveCurrency } = useLiveQuotes();
   const [ticker1, setTicker1] = useState(baseTicker);
   const [ticker2, setTicker2] = useState(initialPeerTicker || '');
   const [mosDiscount, setMosDiscount] = useState<number>(20);
@@ -74,6 +76,20 @@ export const AssetComparisonModal: React.FC<AssetComparisonModalProps> = ({
       const data = await res.json();
       setAsset1(data.asset1);
       setAsset2(data.asset2);
+      if (data.asset1?.ticker && data.asset1?.precio_cierre_P0 > 0) {
+        updateLiveQuote(data.asset1.ticker, {
+          price: data.asset1.precio_cierre_P0,
+          currency: data.asset1.currency,
+          fairValue: data.asset1.valor_intrinseco ?? data.asset1.fair_value_teorico
+        });
+      }
+      if (data.asset2?.ticker && data.asset2?.precio_cierre_P0 > 0) {
+        updateLiveQuote(data.asset2.ticker, {
+          price: data.asset2.precio_cierre_P0,
+          currency: data.asset2.currency,
+          fairValue: data.asset2.valor_intrinseco ?? data.asset2.fair_value_teorico
+        });
+      }
       setSuggestedPeers(data.suggestedPeers || []);
       setComparisonSummary(data.comparison || null);
 
@@ -117,14 +133,16 @@ export const AssetComparisonModal: React.FC<AssetComparisonModalProps> = ({
 
   if (!isOpen) return null;
 
-  const sym1 = asset1?.currency === 'EUR' ? '€' : '$';
-  const sym2 = asset2?.currency === 'EUR' ? '€' : '$';
+  const curr1 = asset1 ? getLiveCurrency(asset1.ticker, asset1.currency === 'EUR' || asset1.ticker.endsWith('.MC') ? 'EUR' : 'USD') : 'USD';
+  const curr2 = asset2 ? getLiveCurrency(asset2.ticker, asset2.currency === 'EUR' || asset2.ticker.endsWith('.MC') ? 'EUR' : 'USD') : 'USD';
+  const sym1 = curr1 === 'EUR' ? '€' : '$';
+  const sym2 = curr2 === 'EUR' ? '€' : '$';
 
   // Cálculos de descuento sobre Techo MoS Neutro
   const mos1 = asset1 ? (asset1.escenario_neutro.VP_MoS ?? asset1.escenario_neutro.VP_MoS_30) : 0;
   const mos2 = asset2 ? (asset2.escenario_neutro.VP_MoS ?? asset2.escenario_neutro.VP_MoS_30) : 0;
-  const p0_1 = asset1?.precio_cierre_P0 || 0;
-  const p0_2 = asset2?.precio_cierre_P0 || 0;
+  const p0_1 = asset1 ? getLivePrice(asset1.ticker, asset1.precio_cierre_P0 || 0) : 0;
+  const p0_2 = asset2 ? getLivePrice(asset2.ticker, asset2.precio_cierre_P0 || 0) : 0;
 
   const distMoS1Pct = mos1 > 0 ? ((mos1 - p0_1) / mos1) * 100 : 0;
   const distMoS2Pct = mos2 > 0 ? ((mos2 - p0_2) / mos2) * 100 : 0;
@@ -313,7 +331,7 @@ export const AssetComparisonModal: React.FC<AssetComparisonModalProps> = ({
                       <div className="flex items-center space-x-2">
                         <span className="text-base font-extrabold text-accentSky">{asset1.ticker}</span>
                         <span className="text-[10px] px-1.5 py-0.2 rounded bg-canvas border border-borderSubtle text-textSecondary font-mono">
-                          {asset1.currency}
+                          {curr1}
                         </span>
                         {asset1.filtro_value?.apto && (
                           <span className="text-[10px] px-2 py-0.5 rounded-full bg-statusGreen/15 text-statusGreen border border-statusGreen/30 font-bold">
@@ -325,8 +343,8 @@ export const AssetComparisonModal: React.FC<AssetComparisonModalProps> = ({
                     </div>
 
                     <div className="text-right">
-                      <div className="text-lg font-black font-mono text-textPrimary">
-                        {sym1}{asset1.precio_cierre_P0.toFixed(2)}
+                      <div data-testid="comparison-asset1-price" data-currency={curr1} className="text-lg font-black font-mono text-textPrimary">
+                        {sym1}{p0_1.toFixed(2)}
                       </div>
                       <span className="text-[10px] text-textSecondary">Cotización actual P₀</span>
                     </div>
@@ -341,7 +359,7 @@ export const AssetComparisonModal: React.FC<AssetComparisonModalProps> = ({
                       title="Haz clic para ver el desglose del Consenso Institucional de Analistas"
                     >
                       <span className="text-[10px] text-accentSky block font-sans font-bold group-hover:underline">Fair Value (Consenso ↗)</span>
-                      <strong className="text-textPrimary underline decoration-dotted">{sym1}{(asset1.fair_value_teorico ?? asset1.precio_cierre_P0).toFixed(2)}</strong>
+                      <strong data-testid="comparison-asset1-fv" className="text-textPrimary underline decoration-dotted">{sym1}{(asset1.fair_value_teorico ?? p0_1).toFixed(2)}</strong>
                     </button>
                     <div>
                       <span className="text-[10px] text-textSecondary block font-sans">Techo MoS {mosDiscount}%</span>
@@ -371,7 +389,7 @@ export const AssetComparisonModal: React.FC<AssetComparisonModalProps> = ({
                       <div className="flex items-center space-x-2">
                         <span className="text-base font-extrabold text-statusGreen">{asset2.ticker}</span>
                         <span className="text-[10px] px-1.5 py-0.2 rounded bg-canvas border border-borderSubtle text-textSecondary font-mono">
-                          {asset2.currency}
+                          {curr2}
                         </span>
                         {asset2.filtro_value?.apto && (
                           <span className="text-[10px] px-2 py-0.5 rounded-full bg-statusGreen/15 text-statusGreen border border-statusGreen/30 font-bold">
@@ -383,8 +401,8 @@ export const AssetComparisonModal: React.FC<AssetComparisonModalProps> = ({
                     </div>
 
                     <div className="text-right">
-                      <div className="text-lg font-black font-mono text-textPrimary">
-                        {sym2}{asset2.precio_cierre_P0.toFixed(2)}
+                      <div data-testid="comparison-asset2-price" data-currency={curr2} className="text-lg font-black font-mono text-textPrimary">
+                        {sym2}{p0_2.toFixed(2)}
                       </div>
                       <span className="text-[10px] text-textSecondary">Cotización actual P₀</span>
                     </div>
@@ -399,7 +417,7 @@ export const AssetComparisonModal: React.FC<AssetComparisonModalProps> = ({
                       title="Haz clic para ver el desglose del Consenso Institucional de Analistas"
                     >
                       <span className="text-[10px] text-accentSky block font-sans font-bold group-hover:underline">Fair Value (Consenso ↗)</span>
-                      <strong className="text-textPrimary underline decoration-dotted">{sym2}{(asset2.fair_value_teorico ?? asset2.precio_cierre_P0).toFixed(2)}</strong>
+                      <strong data-testid="comparison-asset2-fv" className="text-textPrimary underline decoration-dotted">{sym2}{(asset2.fair_value_teorico ?? p0_2).toFixed(2)}</strong>
                     </button>
                     <div>
                       <span className="text-[10px] text-textSecondary block font-sans">Techo MoS {mosDiscount}%</span>
@@ -709,7 +727,7 @@ export const AssetComparisonModal: React.FC<AssetComparisonModalProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  onBuyTrade(asset1);
+                  onBuyTrade({ ...asset1, precio_cierre_P0: p0_1, currency: curr1, currency_symbol: sym1 });
                   onClose();
                 }}
                 className="px-3 py-1.5 rounded-xl bg-cardSecondary hover:bg-borderSubtle text-textPrimary text-xs font-bold transition flex items-center space-x-1"
@@ -723,7 +741,7 @@ export const AssetComparisonModal: React.FC<AssetComparisonModalProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  onBuyTrade(asset2);
+                  onBuyTrade({ ...asset2, precio_cierre_P0: p0_2, currency: curr2, currency_symbol: sym2 });
                   onClose();
                 }}
                 className="px-3 py-1.5 rounded-xl bg-cardSecondary hover:bg-borderSubtle text-textPrimary text-xs font-bold transition flex items-center space-x-1"
@@ -774,9 +792,9 @@ export const AssetComparisonModal: React.FC<AssetComparisonModalProps> = ({
           onClose={() => setModalAsset(null)}
           ticker={modalAsset.ticker}
           companyName={modalAsset.nombre}
-          currentPrice={modalAsset.precio_cierre_P0}
-          fairValue={modalAsset.fair_value_teorico ?? modalAsset.precio_cierre_P0}
-          currencySymbol={modalAsset.currency === 'EUR' ? '€' : '$'}
+          currentPrice={getLivePrice(modalAsset.ticker, modalAsset.precio_cierre_P0)}
+          fairValue={modalAsset.fair_value_teorico ?? getLivePrice(modalAsset.ticker, modalAsset.precio_cierre_P0)}
+          currencySymbol={getLiveCurrency(modalAsset.ticker, modalAsset.currency === 'EUR' || modalAsset.ticker.endsWith('.MC') ? 'EUR' : 'USD') === 'EUR' ? '€' : '$'}
           initialModels={modalAsset.modelos_valoracion_11}
           initialSummary={modalAsset.resumen_valoracion_11}
         />

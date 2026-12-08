@@ -13,6 +13,7 @@ import { AssetSearchModal, SearchAssetItem } from './components/AssetSearchModal
 import { CompanyFinancialDeepDiveModal } from './components/CompanyFinancialDeepDiveModal';
 import { AIAssistantDrawer } from './components/AIAssistantDrawer';
 import { InvestmentCommitteeModal } from './components/InvestmentCommitteeModal';
+import { LiveQuotesProvider, useLiveQuotes } from './context/LiveQuotesContext';
 import { calculatePrudentTargetExitNumber } from './utils/valuation';
 import {
   PortfolioPosition,
@@ -29,7 +30,9 @@ import {
   MarketIndex
 } from './types';
 
-export const App: React.FC = () => {
+const AppContent: React.FC = () => {
+  const { updateLiveQuote, updateBatchQuotes, getLivePrice, getLiveEntry, getLiveCurrency } = useLiveQuotes();
+
   // Estado de Portafolio y Compras
   const [summary, setSummary] = useState<PortfolioSummary | null>(null);
   const [positions, setPositions] = useState<PortfolioPosition[]>([]);
@@ -135,12 +138,22 @@ export const App: React.FC = () => {
       const res = await fetch(`/api/pilar1/audit/${encodeURIComponent(cleanTicker)}?mos=${mosDiscount}`);
       if (res.ok) {
         const auditData: DiscardedCompanyDetail = await res.json();
+        const auditedPrice = auditData.precio_cierre_P0 || searchModalAsset?.price || 0;
+        if (auditedPrice > 0) {
+          updateLiveQuote(auditData.ticker || cleanTicker, {
+            price: auditedPrice,
+            currency: auditData.currency || (cleanTicker.endsWith('.MC') ? 'EUR' : 'USD'),
+            high52: auditData.rango_52_semanas?.high,
+            low52: auditData.rango_52_semanas?.low,
+            fairValue: auditData.valor_intrinseco ?? auditData.fair_value_teorico ?? auditData.escalera_mos?.fair_value
+          });
+        }
         setIsSearchModalOpen(false);
         setSelectedAssetDetail({
           ...auditData,
           ticker: auditData.ticker || cleanTicker,
           nombre: auditData.nombre || searchModalAsset?.name || cleanTicker,
-          precio_cierre_P0: auditData.precio_cierre_P0 || searchModalAsset?.price || 0
+          precio_cierre_P0: auditedPrice
         });
         setIsAssetDetailOpen(true);
       } else {
@@ -167,6 +180,15 @@ export const App: React.FC = () => {
         const auditData = await res.json();
         const p0 = auditData.precio_cierre_P0 || searchModalAsset?.price || 0;
         const fv = auditData.fair_value_teorico || auditData.fair_value_Gordon || p0;
+        if (p0 > 0) {
+          updateLiveQuote(auditData.ticker || cleanTicker, {
+            price: p0,
+            currency: auditData.currency || (cleanTicker.endsWith('.MC') ? 'EUR' : 'USD'),
+            high52: auditData.rango_52_semanas?.high,
+            low52: auditData.rango_52_semanas?.low,
+            fairValue: auditData.valor_intrinseco ?? auditData.fair_value_teorico ?? fv
+          });
+        }
         const techo = auditData.techo_maximo_compra || Number((fv * (1 - mosDiscount / 100)).toFixed(2));
         const defaultScen = {
           g: auditData.g_efectivo_utilizado || 0.035,
@@ -207,28 +229,36 @@ export const App: React.FC = () => {
 
   // Abrir modal de compra directamente con datos de una empresa
   const handleOpenAddTradeWithCompany = (comp: any) => {
+    const cleanTicker = (comp.ticker || '').trim().toUpperCase();
     const rawPrice = comp.buyPrice ?? comp.buy_price ?? comp.precio_cierre_P0 ?? comp.current_price ?? comp.price ?? comp.added_price ?? 0;
-    const rawFv = comp.fairValue ?? comp.fair_value_Gordon ?? comp.fair_value ?? undefined;
-    const rawHigh52 = comp.fifty_two_week_high ?? comp.rango_52_semanas?.high ?? undefined;
-    const prudentExit = calculatePrudentTargetExitNumber(rawPrice > 0 ? rawPrice : null, rawHigh52, rawFv);
+    const livePrice = getLivePrice(cleanTicker, rawPrice);
+    const liveEntry = getLiveEntry(cleanTicker);
+    const rawFv = comp.fairValue ?? comp.valor_intrinseco ?? comp.fair_value_teorico ?? comp.fair_value_Gordon ?? comp.fair_value ?? liveEntry?.fairValue ?? undefined;
+    const rawHigh52 = comp.fifty_two_week_high ?? comp.rango_52_semanas?.high ?? liveEntry?.high52 ?? undefined;
+    const resolvedCurrency = getLiveCurrency(
+      cleanTicker,
+      (comp.currency === 'EUR' || comp.currency_symbol === '€' || cleanTicker.endsWith('.MC')) ? 'EUR' : 'USD'
+    );
+    const prudentExit = calculatePrudentTargetExitNumber(livePrice > 0 ? livePrice : null, rawHigh52, rawFv);
     setInitialTradeData({
-      ticker: (comp.ticker || '').trim().toUpperCase(),
-      companyName: comp.nombre || comp.company_name || comp.companyName || comp.name || comp.ticker,
-      buyPrice: rawPrice > 0 ? rawPrice : undefined,
-      fairValue: rawFv > 0 ? rawFv : undefined,
-      high52: rawHigh52 > 0 ? rawHigh52 : undefined,
+      ticker: cleanTicker,
+      companyName: comp.nombre || comp.company_name || comp.companyName || comp.name || cleanTicker,
+      buyPrice: livePrice > 0 ? livePrice : undefined,
+      fairValue: rawFv && rawFv > 0 ? rawFv : undefined,
+      high52: rawHigh52 && rawHigh52 > 0 ? rawHigh52 : undefined,
       targetExitPrice: prudentExit ?? (comp.target_exit_price > 0 ? comp.target_exit_price : undefined),
-      currency: comp.currency || 'USD'
+      currency: resolvedCurrency
     });
     setIsAddTradeOpen(true);
   };
 
   // Abrir detalle completo / auditoría / velas de un activo recomendado de Dalio
   const handleOpenMacroAssetDetail = async (asset: { ticker: string; name: string; price: number; currency: string }) => {
-    // Si existe en el scanData (S&P 500 analizado), usamos sus datos completos
-    const inScanCalificada = scanData?.resultados?.find((c) => c.ticker === asset.ticker);
-    const inScanNoCalificada = scanData?.diagnostico_pedagogico?.no_calificadas_precio?.find((c) => c.ticker === asset.ticker);
-    const inScanTechoR = scanData?.diagnostico_pedagogico?.descartadas_techo_r?.find((c) => c.ticker === asset.ticker);
+    const cleanTicker = (asset.ticker || '').trim().toUpperCase();
+    // Si existe en el scanData (universo analizado), usamos sus datos completos
+    const inScanCalificada = scanData?.resultados?.find((c) => c.ticker === cleanTicker);
+    const inScanNoCalificada = scanData?.diagnostico_pedagogico?.no_calificadas_precio?.find((c) => c.ticker === cleanTicker);
+    const inScanTechoR = scanData?.diagnostico_pedagogico?.descartadas_techo_r?.find((c) => c.ticker === cleanTicker);
 
     if (inScanCalificada) {
       setSelectedAssetDetail(inScanCalificada as unknown as DiscardedCompanyDetail);
@@ -246,45 +276,91 @@ export const App: React.FC = () => {
       return;
     }
 
-    // Obtener cotización real fresca si está disponible
-    let realPrice = asset.price;
+    // Consultar auditoría real en vivo (sin valoraciones sintéticas)
     try {
-      const qRes = await fetch(`/api/quote/${encodeURIComponent(asset.ticker)}`);
+      setIsAuditingAsset(true);
+      const auditRes = await fetch(`/api/pilar1/audit/${encodeURIComponent(cleanTicker)}?mos=${mosDiscount}`);
+      if (auditRes.ok) {
+        const auditData: DiscardedCompanyDetail = await auditRes.json();
+        const auditedPrice = auditData.precio_cierre_P0 || getLivePrice(cleanTicker, asset.price);
+        if (auditedPrice > 0) {
+          updateLiveQuote(cleanTicker, {
+            price: auditedPrice,
+            currency: auditData.currency || asset.currency,
+            high52: auditData.rango_52_semanas?.high,
+            low52: auditData.rango_52_semanas?.low,
+            fairValue: auditData.valor_intrinseco ?? auditData.fair_value_teorico ?? auditData.escalera_mos?.fair_value
+          });
+        }
+        setSelectedAssetDetail({
+          ...auditData,
+          ticker: auditData.ticker || cleanTicker,
+          nombre: auditData.nombre || asset.name,
+          precio_cierre_P0: auditedPrice
+        });
+        setIsAssetDetailOpen(true);
+        return;
+      }
+    } catch (e) {
+      console.warn(`Auditoría Pilar 1 no disponible para activo macro ${cleanTicker}, usando cotización real:`, e);
+    } finally {
+      setIsAuditingAsset(false);
+    }
+
+    // Respaldo: obtener cotización real sin inventar valor intrínseco sintético
+    let realPrice = getLivePrice(cleanTicker, asset.price);
+    let resolvedCurr = asset.currency || (cleanTicker.endsWith('.MC') ? 'EUR' : 'USD');
+    let realFv: number | undefined;
+    try {
+      const qRes = await fetch(`/api/quote/${encodeURIComponent(cleanTicker)}`);
       if (qRes.ok) {
         const qJson = await qRes.json();
         if (qJson.price && qJson.price > 0) {
           realPrice = qJson.price;
+          resolvedCurr = qJson.currency || resolvedCurr;
+          realFv = qJson.fair_value && qJson.fair_value > 0 ? qJson.fair_value : undefined;
+          updateLiveQuote(cleanTicker, {
+            price: qJson.price,
+            currency: resolvedCurr,
+            fxEurUsd: qJson.fx_eur_usd,
+            high52: qJson.fifty_two_week_high,
+            low52: qJson.fifty_two_week_low,
+            fairValue: realFv
+          });
         }
       }
-    } catch (e) {
-      // Usar fallback de asset.price
+    } catch {
+      // Mantener último precio vivo conocido
     }
-
-    const calculatedFairValue = Number((realPrice * 1.15).toFixed(2));
-    const calculatedMoS10 = Number((calculatedFairValue * 0.90).toFixed(2));
-    const calculatedMoS20 = Number((calculatedFairValue * 0.80).toFixed(2));
-    const calculatedMoS30 = Number((calculatedFairValue * 0.70).toFixed(2));
 
     const fullDetail: DiscardedCompanyDetail = {
       status: 'ANALIZADA_MACRO',
-      ticker: asset.ticker,
+      ticker: cleanTicker,
       nombre: asset.name,
       sector: 'Macro Playbook (Ray Dalio)',
+      currency: resolvedCurr,
+      currency_symbol: resolvedCurr === 'EUR' ? '€' : '$',
       precio_cierre_P0: realPrice,
       tasa_descuento_r: 0.085,
-      D1_o_FCFA1: Number((realPrice * 0.045).toFixed(2)),
+      D1_o_FCFA1: 0,
       beta: 0.75,
       pivot_g: 0.035,
       mos_discount_pct: mosDiscount,
       tipo_descarte: 'CALIFICADA',
       perfil_empresa: 'CALIDAD_CRECIMIENTO',
       nombre_perfil: 'Activo Refugio Macro / Dalio',
-      escalera_mos: {
-        fair_value: calculatedFairValue,
-        mos_10_pct: calculatedMoS10,
-        mos_20_pct: calculatedMoS20,
-        mos_30_pct: calculatedMoS30
-      }
+      ...(realFv
+        ? {
+            fair_value_teorico: realFv,
+            valor_intrinseco: realFv,
+            escalera_mos: {
+              fair_value: realFv,
+              mos_10_pct: Number((realFv * 0.9).toFixed(2)),
+              mos_20_pct: Number((realFv * 0.8).toFixed(2)),
+              mos_30_pct: Number((realFv * 0.7).toFixed(2))
+            }
+          }
+        : {})
     };
 
     setSelectedAssetDetail(fullDetail);
@@ -304,6 +380,22 @@ export const App: React.FC = () => {
         setRawTrades(data.raw_trades || []);
         setClosedTrades(data.closed_trades || []);
         setClosedSummary(data.closed_summary || null);
+        if (Array.isArray(data.positions) && data.positions.length > 0) {
+          const batch: Record<string, any> = {};
+          for (const pos of data.positions) {
+            if (pos.ticker && pos.current_price > 0) {
+              batch[pos.ticker] = {
+                price: pos.current_price,
+                currency: pos.currency,
+                fxEurUsd: data.summary?.fx_eur_usd,
+                high52: pos.fifty_two_week_high,
+                low52: pos.fifty_two_week_low,
+                fairValue: pos.fair_value
+              };
+            }
+          }
+          updateBatchQuotes(batch);
+        }
       }
     } catch (err) {
       console.error('Error al cargar portafolio:', err);
@@ -458,6 +550,14 @@ export const App: React.FC = () => {
               .then(qRes => qRes.ok ? qRes.json() : null)
               .then(qJson => {
                 if (qJson?.price && qJson.price > 0) {
+                  updateLiveQuote(match.ticker, {
+                    price: qJson.price,
+                    currency: qJson.currency || match.currency,
+                    fxEurUsd: qJson.fx_eur_usd,
+                    high52: qJson.fifty_two_week_high,
+                    low52: qJson.fifty_two_week_low,
+                    fairValue: qJson.fair_value ?? match.valor_intrinseco ?? match.fair_value_teorico
+                  });
                   setSelectedCompany(prev => (prev && prev.ticker === match.ticker) ? { ...prev, precio_cierre_P0: qJson.price } : prev);
                 }
               })
@@ -539,6 +639,19 @@ export const App: React.FC = () => {
       if (res.ok) {
         const data: WatchlistItem[] = await res.json();
         setWatchlist(data);
+        if (Array.isArray(data) && data.length > 0) {
+          const batch: Record<string, any> = {};
+          for (const w of data) {
+            if (w.ticker && w.current_price > 0) {
+              batch[w.ticker] = {
+                price: w.current_price,
+                currency: w.currency,
+                fairValue: w.fair_value
+              };
+            }
+          }
+          updateBatchQuotes(batch);
+        }
       }
     } catch (err) {
       console.error('Error al cargar empresas en seguimiento:', err);
@@ -637,6 +750,22 @@ export const App: React.FC = () => {
       if (res.ok) {
         const data = await res.json();
         const quotes = data.quotes || {};
+
+        // Publicar todos los precios vivos recibidos en el Single Source of Truth global
+        const batchUpdates: Record<string, any> = {};
+        for (const [t, q] of Object.entries<any>(quotes)) {
+          if (q && typeof q.price === 'number' && q.price > 0) {
+            batchUpdates[t] = {
+              price: q.price,
+              currency: q.currency,
+              fxEurUsd: q.fx_eur_usd,
+              high52: q.fifty_two_week_high,
+              low52: q.fifty_two_week_low,
+              fairValue: q.fair_value
+            };
+          }
+        }
+        updateBatchQuotes(batchUpdates);
 
         // Sincronizar silenciosamente las cotizaciones locales en portfolio y watchlist
         fetchPortfolio(false);
@@ -998,5 +1127,11 @@ export const App: React.FC = () => {
     </div>
   );
 };
+
+export const App: React.FC = () => (
+  <LiveQuotesProvider>
+    <AppContent />
+  </LiveQuotesProvider>
+);
 
 export default App;

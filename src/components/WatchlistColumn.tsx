@@ -19,6 +19,7 @@ import {
 import { WatchlistItem, Currency } from '../types';
 import { WatchlistFullModal } from './WatchlistFullModal';
 import { ValuationModelsModal } from './ValuationModelsModal';
+import { useLiveQuotes } from '../context/LiveQuotesContext';
 
 interface WatchlistColumnProps {
   watchlist: WatchlistItem[];
@@ -49,6 +50,7 @@ export const WatchlistColumn: React.FC<WatchlistColumnProps> = ({
   onOpenFinancialDeepDive,
   onAuditInCentralPillar
 }) => {
+  const { getLivePrice, getLiveCurrency } = useLiveQuotes();
   const [newTickerInput, setNewTickerInput] = useState('');
   const [isAdding, setIsAdding] = useState(false);
   const [isInputExpanded, setIsInputExpanded] = useState(false);
@@ -167,7 +169,10 @@ export const WatchlistColumn: React.FC<WatchlistColumnProps> = ({
   const visibleItems = watchlist.slice(0, visibleCount);
 
   const mosOpportunityItems = watchlist.filter(
-    (item) => item.techo_mos && item.current_price <= item.techo_mos
+    (item) => {
+      const liveP = getLivePrice(item.ticker, item.current_price);
+      return Boolean(item.techo_mos && liveP <= item.techo_mos);
+    }
   );
 
   return (
@@ -321,22 +326,26 @@ export const WatchlistColumn: React.FC<WatchlistColumnProps> = ({
           </div>
         ) : (
           visibleItems.map((item) => {
-            const isPos = item.change_since_added_pct >= 0;
-            const diffPct = item.change_since_added_pct;
-            const diffAmount = item.change_since_added_amount;
-            const isMoSEntry = Boolean(item.techo_mos && item.current_price <= item.techo_mos);
-            const mosDiscountPct = item.techo_mos ? Math.round(((item.techo_mos - item.current_price) / item.techo_mos) * 100) : 0;
+            const livePrice = getLivePrice(item.ticker, item.current_price);
+            const itemCurr = getLiveCurrency(item.ticker, item.currency || (item.ticker.endsWith('.MC') ? 'EUR' : 'USD'));
+            const itemSym = itemCurr === 'EUR' ? '€' : '$';
+            const diffAmount = item.added_price > 0 ? Number((livePrice - item.added_price).toFixed(2)) : item.change_since_added_amount;
+            const diffPct = item.added_price > 0 ? Number((((livePrice - item.added_price) / item.added_price) * 100).toFixed(2)) : item.change_since_added_pct;
+            const isPos = diffPct >= 0;
+            const isMoSEntry = Boolean(item.techo_mos && livePrice <= item.techo_mos);
+            const mosDiscountPct = item.techo_mos ? Math.round(((item.techo_mos - livePrice) / item.techo_mos) * 100) : 0;
 
             return (
               <div
                 key={item.id}
+                data-testid={`watchlist-item-${item.ticker}`}
                 draggable={true}
                 onDragStart={(e) => {
                   e.dataTransfer.setData('text/plain', item.ticker);
                   e.dataTransfer.setData('application/x-ticker', item.ticker);
                   e.dataTransfer.setData('application/x-company-name', item.company_name || item.ticker);
-                  e.dataTransfer.setData('application/x-current-price', String(item.current_price || item.added_price || 0));
-                  e.dataTransfer.setData('application/x-currency', item.currency || 'USD');
+                  e.dataTransfer.setData('application/x-current-price', String(livePrice || item.added_price || 0));
+                  e.dataTransfer.setData('application/x-currency', itemCurr);
                   if (item.fair_value) {
                     e.dataTransfer.setData('application/x-fair-value', String(item.fair_value));
                   }
@@ -365,7 +374,7 @@ export const WatchlistColumn: React.FC<WatchlistColumnProps> = ({
                       {item.ticker}
                     </span>
                     <span className="text-[9px] font-bold px-1 py-0.2 rounded bg-card border border-borderSubtle text-textSecondary uppercase shrink-0">
-                      {item.currency}
+                      {itemCurr}
                     </span>
                     <span
                       className="text-[11px] text-textSecondary truncate font-medium max-w-[100px] sm:max-w-[130px]"
@@ -376,7 +385,7 @@ export const WatchlistColumn: React.FC<WatchlistColumnProps> = ({
                     {isMoSEntry && (
                       <span
                         className="text-[9px] font-black px-1.5 py-0.2 rounded-full bg-statusGreen text-black uppercase tracking-wider flex items-center space-x-0.5 shrink-0 animate-pulse"
-                        title={`Cotiza a $${item.current_price.toFixed(2)}, por debajo del techo MoS de $${item.techo_mos?.toFixed(2)}`}
+                        title={`Cotiza a ${itemSym}${livePrice.toFixed(2)}, por debajo del techo MoS de ${itemSym}${item.techo_mos?.toFixed(2)}`}
                       >
                         <Zap className="w-2.5 h-2.5 fill-current" />
                         <span>MoS -{mosDiscountPct}%</span>
@@ -421,9 +430,9 @@ export const WatchlistColumn: React.FC<WatchlistColumnProps> = ({
                           onBuyTrade({
                             ticker: item.ticker,
                             companyName: item.company_name,
-                            buyPrice: item.current_price,
-                            fairValue: item.fair_value || item.current_price,
-                            currency: item.currency
+                            buyPrice: livePrice,
+                            fairValue: item.fair_value || livePrice,
+                            currency: itemCurr
                           });
                         }}
                         className={`p-1 rounded transition-colors ${
@@ -460,11 +469,11 @@ export const WatchlistColumn: React.FC<WatchlistColumnProps> = ({
                   <div className="flex items-center space-x-2 text-[10px]">
                     <span>
                       <span className="text-textSecondary">Añadido: </span>
-                      <strong className="text-textPrimary font-bold">${item.added_price.toFixed(2)}</strong>
+                      <strong className="text-textPrimary font-bold">{itemSym}{item.added_price.toFixed(2)}</strong>
                     </span>
                     <span>
                       <span className="text-textSecondary">Actual: </span>
-                      <strong className="text-textPrimary font-bold">${item.current_price.toFixed(2)}</strong>
+                      <strong data-testid={`watchlist-price-${item.ticker}`} className="text-textPrimary font-bold">{itemSym}{livePrice.toFixed(2)}</strong>
                     </span>
                   </div>
 

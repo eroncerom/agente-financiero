@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { PortfolioTrade, ClosedSummary, Currency } from '../types';
 import { calculatePrudentTargetExit } from '../utils/valuation';
+import { useLiveQuotes } from '../context/LiveQuotesContext';
 
 export type ClosedTradePeriod = '1Y' | 'YTD' | '6M' | 'ALL' | 'CUSTOM';
 
@@ -73,6 +74,7 @@ export const TradeHistoryModal: React.FC<TradeHistoryModalProps> = ({
   onUpdateTrade,
   onAddDirectClosedTrade
 }) => {
+  const { getLivePrice } = useLiveQuotes();
   const [activeTab, setActiveTab] = useState<'OPEN' | 'CLOSED'>(() => initialTab || 'OPEN');
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [reopeningId, setReopeningId] = useState<number | null>(null);
@@ -117,7 +119,11 @@ export const TradeHistoryModal: React.FC<TradeHistoryModalProps> = ({
       setLiquidatingTrade(initialLiquidateTrade);
       setSellMode('ALL');
       setSellSharesInput(initialLiquidateTrade.shares.toString());
-      setSellPriceInput(initialLiquidateTrade.market_price ? initialLiquidateTrade.market_price.toString() : initialLiquidateTrade.buy_price.toString());
+      const liveSellRef = getLivePrice(
+        initialLiquidateTrade.ticker,
+        initialLiquidateTrade.market_price || initialLiquidateTrade.buy_price
+      );
+      setSellPriceInput(liveSellRef.toString());
       setSellDateInput(new Date().toISOString().split('T')[0]);
       setSellFeesInput('0');
       setClosingNotesInput('');

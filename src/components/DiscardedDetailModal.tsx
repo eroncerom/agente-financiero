@@ -23,6 +23,7 @@ import { DiscardedCompanyDetail } from '../types';
 import { StockPriceChart } from './StockPriceChart';
 import { CompanyFinancialDeepDiveModal } from './CompanyFinancialDeepDiveModal';
 import { ValuationModelsModal } from './ValuationModelsModal';
+import { useLiveQuotes } from '../context/LiveQuotesContext';
 
 interface DiscardedDetailModalProps {
   isOpen: boolean;
@@ -45,17 +46,25 @@ export const DiscardedDetailModal: React.FC<DiscardedDetailModalProps> = ({
   onOpenFinancialDeepDive,
   onAuditInCentralPillar
 }) => {
-  if (!isOpen || !company) return null;
-
+  const { getLivePrice, updateLiveQuote, getLiveCurrency } = useLiveQuotes();
   const [isLocalDeepDiveOpen, setIsLocalDeepDiveOpen] = React.useState(false);
   const [isValuationModelsOpen, setIsValuationModelsOpen] = React.useState(false);
-  const initialP0 = company.precio_cierre_P0 || 0;
-  const [dynamicLivePrice, setDynamicLivePrice] = React.useState<number>(initialP0);
+  const [dynamicLivePrice, setDynamicLivePrice] = React.useState<number>(company?.precio_cierre_P0 || 0);
+  const mosPctInit = company?.mos_discount_pct ?? 30;
+  const [activeMos, setActiveMos] = React.useState<number>(mosPctInit);
+
   React.useEffect(() => {
-    setDynamicLivePrice(company.precio_cierre_P0 || 0);
+    setDynamicLivePrice(company?.precio_cierre_P0 || 0);
   }, [company?.ticker, company?.precio_cierre_P0]);
 
-  const p0 = dynamicLivePrice > 0 ? dynamicLivePrice : initialP0;
+  React.useEffect(() => {
+    setActiveMos(company?.mos_discount_pct ?? 30);
+  }, [company?.ticker, company?.mos_discount_pct]);
+
+  if (!isOpen || !company) return null;
+
+  const initialP0 = company.precio_cierre_P0 || 0;
+  const p0 = getLivePrice(company.ticker, dynamicLivePrice > 0 ? dynamicLivePrice : initialP0);
   const r = company.tasa_descuento_r || 0;
   const d1 = company.D1_o_FCFA1 || 0;
   const beta = company.beta || 1.0;
@@ -63,8 +72,8 @@ export const DiscardedDetailModal: React.FC<DiscardedDetailModalProps> = ({
   const mosPct = company.mos_discount_pct ?? 30;
 
   const isSpanish = company.currency === 'EUR' || company.currency_symbol === '€' || company.ticker?.endsWith('.MC');
-  const currSym = isSpanish ? '€' : '$';
-  const currencyCode: 'EUR' | 'USD' = isSpanish ? 'EUR' : (company.currency === 'EUR' ? 'EUR' : 'USD');
+  const currencyCode: 'EUR' | 'USD' = getLiveCurrency(company.ticker, isSpanish ? 'EUR' : 'USD');
+  const currSym = currencyCode === 'EUR' ? '€' : '$';
 
   // Auditoría Anti-Trampas y Salud Fundamental
   const auditoria = company.auditoria_trampas;
@@ -76,12 +85,6 @@ export const DiscardedDetailModal: React.FC<DiscardedDetailModalProps> = ({
   const fcfConv = company.fcf_conversion_pct ?? auditoria?.fcfConvPct;
   const pos52W = company.posicion_rango_52w ?? auditoria?.posRango52w;
   const alertasTrampas = auditoria?.alertas || [];
-
-  // Estado local para simular márgenes de seguridad en vivo dentro del popup
-  const [activeMos, setActiveMos] = React.useState<number>(mosPct);
-  React.useEffect(() => {
-    setActiveMos(mosPct);
-  }, [company?.ticker, mosPct]);
 
   // Perfil empresarial y métricas macroeconómicas
   const perfil = company.perfil_empresa || (beta < 0.80 ? 'DEFENSIVA_MADURA' : beta > 1.25 ? 'ALTA_VOLATILIDAD_CICLICA' : 'CALIDAD_CRECIMIENTO');
@@ -135,6 +138,13 @@ export const DiscardedDetailModal: React.FC<DiscardedDetailModalProps> = ({
                 <span className="text-lg font-black text-textPrimary">{company.nombre}</span>
                 <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-cardSecondary text-accentSky border border-borderSubtle">
                   {company.ticker}
+                </span>
+                <span
+                  data-testid="detail-modal-price"
+                  data-currency={currencyCode}
+                  className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-cardSecondary text-textPrimary border border-borderSubtle"
+                >
+                  {currSym}{p0.toFixed(2)}
                 </span>
                 {/* Badge de Perfil Empresarial */}
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-accentSky/10 text-accentSky border border-accentSky/30">
@@ -193,7 +203,8 @@ export const DiscardedDetailModal: React.FC<DiscardedDetailModalProps> = ({
             {onBuyTrade && (
               <button
                 type="button"
-                onClick={() => onBuyTrade({ ...company, precio_cierre_P0: p0 })}
+                data-testid="detail-modal-buy-btn"
+                onClick={() => onBuyTrade({ ...company, precio_cierre_P0: p0, currency: currencyCode, currency_symbol: currSym })}
                 className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-statusGreen hover:bg-statusGreen/90 text-canvas font-bold text-xs shadow-md transition"
                 title={`Registrar compra directa de ${company.ticker} con cotización actual y Fair Value precargados`}
               >
@@ -447,8 +458,15 @@ export const DiscardedDetailModal: React.FC<DiscardedDetailModalProps> = ({
           initialMode="candles"
           initialTimeframe="1M"
           onPriceLoaded={(realPrice) => {
-            if (realPrice > 0 && Math.abs(realPrice - p0) > 0.005) {
-              setDynamicLivePrice(realPrice);
+            if (realPrice > 0) {
+              updateLiveQuote(company.ticker, {
+                price: realPrice,
+                currency: currencyCode,
+                fairValue: fairValue > 0 ? fairValue : undefined
+              });
+              if (Math.abs(realPrice - p0) > 0.005) {
+                setDynamicLivePrice(realPrice);
+              }
             }
           }}
         />
@@ -853,13 +871,13 @@ export const DiscardedDetailModal: React.FC<DiscardedDetailModalProps> = ({
               <div className="p-2.5 rounded-lg bg-card border border-statusGreen/30 space-y-1">
                 <strong className="text-statusGreen block">Estrategia de Acumulación (DCA):</strong>
                 <p>
-                  Aprovechar la holgura acumulando posiciones periódicas mientras el precio de mercado (${p0.toFixed(2)}) se mantenga por debajo de su techo de seguridad MoS ({activeMos}%): <strong>${dynamicTecho.toFixed(2)}</strong>.
+                  Aprovechar la holgura acumulando posiciones periódicas mientras el precio de mercado ({currSym}{p0.toFixed(2)}) se mantenga por debajo de su techo de seguridad MoS ({activeMos}%): <strong>{currSym}{dynamicTecho.toFixed(2)}</strong>.
                 </p>
               </div>
               <div className="p-2.5 rounded-lg bg-card border border-borderSubtle space-y-1">
                 <strong className="text-textPrimary block">Horizonte Temporal y Rebalanceo:</strong>
                 <p>
-                  Cobrar dividendos defensivamente mientras la tesis de negocio persista. Evaluar tomas parciales de beneficios si la cotización converge hacia el Fair Value teórico (<strong>${fairValue.toFixed(2)}</strong>).
+                  Cobrar dividendos defensivamente mientras la tesis de negocio persista. Evaluar tomas parciales de beneficios si la cotización converge hacia el Fair Value teórico (<strong>{currSym}{fairValue.toFixed(2)}</strong>).
                 </p>
               </div>
             </div>
@@ -868,13 +886,13 @@ export const DiscardedDetailModal: React.FC<DiscardedDetailModalProps> = ({
               <div className="p-2.5 rounded-lg bg-card border border-borderSubtle space-y-1">
                 <strong className="text-textPrimary block">Enfoque Value Defensivo (Paciencia / Alarma de Compra):</strong>
                 <p>
-                  No comprar a la carrera en la cotización actual (${p0.toFixed(2)}). Establecer una alarma de compra o límite condicionado en el entorno de su techo MoS {activeMos}% (<strong>${dynamicTecho.toFixed(2)}</strong>) o esperar correcciones de ciclo.
+                  No comprar a la carrera en la cotización actual ({currSym}{p0.toFixed(2)}). Establecer una alarma de compra o límite condicionado en el entorno de su techo MoS {activeMos}% (<strong>{currSym}{dynamicTecho.toFixed(2)}</strong>) o esperar correcciones de ciclo.
                 </p>
               </div>
               <div className="p-2.5 rounded-lg bg-card border border-borderSubtle space-y-1">
                 <strong className="text-textPrimary block">Enfoque Calidad a Precio Razonable (GARP):</strong>
                 <p>
-                  Si la convicción en su liderazgo es absoluta, vigilar el suelo de soporte histórico de 52 semanas ({low52W ? `$${low52W}` : 'mínimos anuales'}) y el ratio PEG (PER / Crecimiento real).
+                  Si la convicción en su liderazgo es absoluta, vigilar el suelo de soporte histórico de 52 semanas ({low52W ? `${currSym}${low52W}` : 'mínimos anuales'}) y el ratio PEG (PER / Crecimiento real).
                 </p>
               </div>
             </div>
@@ -888,11 +906,11 @@ export const DiscardedDetailModal: React.FC<DiscardedDetailModalProps> = ({
             <span>
               Techo Máx. Compra MoS ({activeMos}%):{' '}
               <strong className={`font-mono font-bold text-xs ${isEnZonaCompra ? 'text-statusGreen' : 'text-accentYellow'}`}>
-                ${dynamicTecho.toFixed(2)}
+                {currSym}{dynamicTecho.toFixed(2)}
               </strong>
             </span>
             <span className="text-[10px] text-textSecondary font-mono">
-              (P₀ actual: ${p0.toFixed(2)} | Fair Value: ${fairValue.toFixed(2)})
+              (P₀ actual: {currSym}{p0.toFixed(2)} | Fair Value: {currSym}{fairValue.toFixed(2)})
             </span>
           </div>
 
@@ -927,7 +945,7 @@ export const DiscardedDetailModal: React.FC<DiscardedDetailModalProps> = ({
             {onBuyTrade && (
               <button
                 type="button"
-                onClick={() => onBuyTrade({ ...company, precio_cierre_P0: p0 })}
+                onClick={() => onBuyTrade({ ...company, precio_cierre_P0: p0, currency: currencyCode, currency_symbol: currSym })}
                 className="px-3.5 py-1.5 rounded-xl bg-statusGreen hover:bg-statusGreen/90 text-canvas font-bold text-xs shadow-md transition flex items-center space-x-1.5"
                 title={`Registrar compra directa de ${company.ticker}`}
               >

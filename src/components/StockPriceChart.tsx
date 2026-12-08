@@ -21,6 +21,7 @@ import {
   Sparkles
 } from 'lucide-react';
 import { ChartTimeframe, ChartHistoryResponse, ChartPoint, Currency } from '../types';
+import { useLiveQuotes } from '../context/LiveQuotesContext';
 
 export interface StockPriceChartProps {
   ticker: string;
@@ -153,6 +154,7 @@ export const StockPriceChart: React.FC<StockPriceChartProps> = ({
   initialMode = 'candles',
   onPriceLoaded
 }) => {
+  const { updateLiveQuote, getLivePrice } = useLiveQuotes();
   const [timeframe, setTimeframe] = useState<ChartTimeframe>(initialTimeframe);
   const [chartMode, setChartMode] = useState<'candles' | 'bars' | 'line'>(initialMode);
   const [data, setData] = useState<ChartHistoryResponse | null>(() => {
@@ -207,8 +209,14 @@ export const StockPriceChart: React.FC<StockPriceChartProps> = ({
               setData(json);
               setHoverIndex(null);
               setZoomRange([0, 100]); // Resetear zoom al cambiar de temporalidad
-              if (json.current_price && json.current_price > 0 && onPriceLoaded) {
-                onPriceLoaded(json.current_price);
+              if (json.current_price && json.current_price > 0) {
+                updateLiveQuote(ticker, {
+                  price: json.current_price,
+                  currency: json.currency || currency
+                });
+                if (onPriceLoaded) {
+                  onPriceLoaded(json.current_price);
+                }
               }
             }
             return;
@@ -259,7 +267,7 @@ export const StockPriceChart: React.FC<StockPriceChartProps> = ({
          synthesizeClientFallback(ticker, timeframe, fallbackRefPrice, currency));
 
   const rawPoints = effectiveData.points;
-  const currentPrice = currentPriceProp ?? (effectiveData.current_price || buyPrice || fallbackRefPrice);
+  const currentPrice = getLivePrice(ticker, currentPriceProp ?? (effectiveData.current_price || buyPrice || fallbackRefPrice));
 
   // Filtrar los puntos visibles según el rango de Zoom interactivo
   const totalRawCount = rawPoints.length;

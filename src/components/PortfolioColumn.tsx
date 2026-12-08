@@ -3,6 +3,7 @@ import { PlusCircle, Wallet, ArrowUpRight, ArrowDownRight, Minus, History, Targe
 import { PortfolioPosition, PortfolioSummary, PortfolioTrade, ClosedSummary } from '../types';
 import { TradeHistoryModal } from './TradeHistoryModal';
 import { TradeDetailModal } from './TradeDetailModal';
+import { useLiveQuotes } from '../context/LiveQuotesContext';
 
 interface PortfolioColumnProps {
   summary: PortfolioSummary | null;
@@ -61,6 +62,7 @@ export const PortfolioColumn: React.FC<PortfolioColumnProps> = ({
   onOpenFinancialDeepDive,
   onOpenBuyTradeWithCompany
 }) => {
+  const { getLivePrice, getLiveCurrency, updateLiveQuote } = useLiveQuotes();
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [historyInitialTab, setHistoryInitialTab] = useState<'OPEN' | 'CLOSED'>('OPEN');
   const [openSellDirectly, setOpenSellDirectly] = useState(false);
@@ -131,26 +133,36 @@ export const PortfolioColumn: React.FC<PortfolioColumnProps> = ({
         const qRes = await fetch(`/api/quote/${encodeURIComponent(cleanTicker)}`);
         if (qRes.ok) {
           const qJson = await qRes.json();
-          if (qJson.price > 0) {
-            price = qJson.price;
-            companyName = qJson.shortName || qJson.name || companyName;
-            if (qJson.fair_value) fairValue = qJson.fair_value;
-            if (qJson.currency) currency = (qJson.currency as 'EUR' | 'USD');
+            if (qJson.price > 0) {
+              price = qJson.price;
+              companyName = qJson.shortName || qJson.name || companyName;
+              if (qJson.fair_value) fairValue = qJson.fair_value;
+              if (qJson.currency === 'EUR' || qJson.currency === 'USD') currency = qJson.currency;
+              updateLiveQuote(cleanTicker, {
+                price: qJson.price,
+                currency,
+                fxEurUsd: qJson.fx_eur_usd,
+                high52: qJson.fifty_two_week_high,
+                low52: qJson.fifty_two_week_low,
+                fairValue: qJson.fair_value
+              });
+            }
           }
-        }
-      } catch {}
-    }
+        } catch {}
+      }
 
     if (onOpenBuyTradeWithCompany) {
+      const liveResolvedPrice = getLivePrice(cleanTicker, price);
+      const liveResolvedCurrency = getLiveCurrency(cleanTicker, currency);
       onOpenBuyTradeWithCompany({
         ticker: cleanTicker,
         companyName,
-        buyPrice: price > 0 ? price : undefined,
-        price: price > 0 ? price : undefined,
-        current_price: price > 0 ? price : undefined,
-        precio_cierre_P0: price > 0 ? price : undefined,
-        fairValue: fairValue > 0 ? fairValue : (price > 0 ? Number((price * 1.15).toFixed(2)) : undefined),
-        currency
+        buyPrice: liveResolvedPrice > 0 ? liveResolvedPrice : undefined,
+        price: liveResolvedPrice > 0 ? liveResolvedPrice : undefined,
+        current_price: liveResolvedPrice > 0 ? liveResolvedPrice : undefined,
+        precio_cierre_P0: liveResolvedPrice > 0 ? liveResolvedPrice : undefined,
+        fairValue: fairValue > 0 ? fairValue : undefined,
+        currency: liveResolvedCurrency
       });
     } else {
       onOpenAddTrade();
@@ -368,16 +380,22 @@ export const PortfolioColumn: React.FC<PortfolioColumnProps> = ({
           </div>
         ) : (
           positions.map((pos) => {
-            const sym = getCurrencySymbol(pos.currency);
+            const resolvedCurr = getLiveCurrency(pos.ticker, pos.currency || (pos.ticker.endsWith('.MC') ? 'EUR' : 'USD'));
+            const sym = getCurrencySymbol(resolvedCurr);
+            const livePrice = getLivePrice(pos.ticker, pos.current_price);
+            const liveVariationPct =
+              pos.buy_price > 0 && Math.abs(livePrice - pos.current_price) > 0.005
+                ? Number((((livePrice - pos.buy_price) / pos.buy_price) * 100).toFixed(2))
+                : pos.variation_pct;
             const isSelected = selectedTicker === pos.ticker;
 
-            const isPositive = pos.status_color === 'POSITIVE';
-            const isNegative = pos.status_color === 'NEGATIVE';
-            const isNeutral = pos.status_color === 'NEUTRAL';
+            const isPositive = liveVariationPct > 0.01;
+            const isNegative = liveVariationPct < -0.01;
+            const isNeutral = !isPositive && !isNegative;
 
-            const hasReachedExit = Boolean(pos.has_reached_exit);
-            const isInFreefall = Boolean(pos.is_in_freefall || pos.variation_pct <= -8.0);
             const targetExitVal = pos.target_exit_price || pos.fair_value || null;
+            const hasReachedExit = Boolean(pos.has_reached_exit || (targetExitVal && livePrice >= targetExitVal));
+            const isInFreefall = Boolean(pos.is_in_freefall || liveVariationPct <= -8.0);
 
             return (
               <div
@@ -476,8 +494,8 @@ export const PortfolioColumn: React.FC<PortfolioColumnProps> = ({
 
                 {/* Valor Actual */}
                 <div className="col-span-2 text-right font-mono">
-                  <span className="text-xs font-semibold text-textPrimary">
-                    {sym}{pos.current_price.toFixed(2)}
+                  <span data-testid={`portfolio-price-${pos.ticker}`} data-currency={resolvedCurr} className="text-xs font-semibold text-textPrimary">
+                    {sym}{livePrice.toFixed(2)}
                   </span>
                 </div>
 
@@ -496,8 +514,8 @@ export const PortfolioColumn: React.FC<PortfolioColumnProps> = ({
                     {isNegative && <ArrowDownRight className="w-3 h-3 inline mr-0.5" />}
                     {isNeutral && <Minus className="w-3 h-3 inline mr-0.5" />}
                     <span>
-                      {pos.variation_pct > 0 ? '+' : ''}
-                      {pos.variation_pct.toFixed(2)}%
+                      {liveVariationPct > 0 ? '+' : ''}
+                      {liveVariationPct.toFixed(2)}%
                     </span>
                   </span>
                 </div>

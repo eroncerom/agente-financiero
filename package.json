@@ -9,7 +9,10 @@
     "dev:ui": "vite",
     "dev": "concurrently \"npm run dev:server\" \"npm run dev:ui\"",
     "build": "tsc && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:math": "node --test tests/financial-invariants.test.mjs",
+    "test:e2e": "playwright test",
+    "audit:all": "npm run build && npm run test:math && npm run test:e2e"
   },
   "dependencies": {
     "@types/compression": "^1.8.1",

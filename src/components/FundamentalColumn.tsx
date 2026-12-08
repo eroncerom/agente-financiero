@@ -29,6 +29,7 @@ import { StockPriceChart } from './StockPriceChart';
 import { AssetComparisonModal } from './AssetComparisonModal';
 import { ValuationModelsModal } from './ValuationModelsModal';
 import { InvestmentCommitteeModal } from './InvestmentCommitteeModal';
+import { useLiveQuotes } from '../context/LiveQuotesContext';
 
 interface FundamentalColumnProps {
   scanData: Pilar1ScanResponse | null;
@@ -67,6 +68,7 @@ export const FundamentalColumn: React.FC<FundamentalColumnProps> = ({
   isAuditingAsset = false,
   onOpenAIChat
 }) => {
+  const { getLivePrice, getLiveCurrency } = useLiveQuotes();
   const [selectedDiscarded, setSelectedDiscarded] = React.useState<DiscardedCompanyDetail | null>(null);
   const [isDiscardedModalOpen, setIsDiscardedModalOpen] = React.useState(false);
   const [viewMode, setViewMode] = React.useState<'company' | 'pedagogic'>('company');
@@ -119,6 +121,18 @@ export const FundamentalColumn: React.FC<FundamentalColumnProps> = ({
   };
 
   const currSym = scanData?.currency_symbol || selectedCompany?.currency_symbol || (selectedCompany?.currency === 'EUR' ? '€' : '$');
+  const selectedCurrencyCode = selectedCompany
+    ? getLiveCurrency(
+        selectedCompany.ticker,
+        selectedCompany.currency === 'EUR' || selectedCompany.currency_symbol === '€' || selectedCompany.ticker.endsWith('.MC')
+          ? 'EUR'
+          : 'USD'
+      )
+    : (currSym === '€' ? 'EUR' : 'USD');
+  const selectedCurrSym = selectedCurrencyCode === 'EUR' ? '€' : '$';
+  const selectedLivePrice = selectedCompany
+    ? getLivePrice(selectedCompany.ticker, selectedCompany.precio_cierre_P0)
+    : 0;
   const marketName = scanData?.market_name || (scanData?.market === 'IBEX35' ? 'IBEX 35' : (scanData?.market === 'NASDAQ' ? 'NASDAQ-100' : 'S&P 500'));
 
   const filteredResults = React.useMemo(() => {
@@ -216,8 +230,9 @@ export const FundamentalColumn: React.FC<FundamentalColumnProps> = ({
     const cleanTicker = (comp.ticker || '').trim().toUpperCase();
     if (!cleanTicker) return;
     const name = comp.nombre || comp.company_name || cleanTicker;
-    const price = comp.precio_cierre_P0 || comp.price || comp.current_price || 0;
-    const currency = comp.currency || 'USD';
+    const rawPrice = comp.precio_cierre_P0 || comp.price || comp.current_price || 0;
+    const price = getLivePrice(cleanTicker, rawPrice);
+    const currency = getLiveCurrency(cleanTicker, comp.currency === 'EUR' || cleanTicker.endsWith('.MC') ? 'EUR' : 'USD');
     const fairValue = comp.fair_value_teorico || comp.fairValue || comp.escenario_neutro?.VP_teorico || comp.escalera_mos?.fair_value || 0;
 
     e.dataTransfer.setData('text/plain', cleanTicker);
@@ -1024,9 +1039,10 @@ export const FundamentalColumn: React.FC<FundamentalColumnProps> = ({
         <div ref={detailScrollRef} className="flex-1 flex flex-col justify-start overflow-y-auto space-y-2.5 min-h-0 pr-0.5">
           {/* Tarjeta Ejecutiva Principal */}
           <div
+            data-testid="hero-card"
             draggable={true}
             onDragStart={(e) => handleCompanyDragStart(e, selectedCompany)}
-            onClick={() => handleOpenDiscardedDetail(selectedCompany as unknown as DiscardedCompanyDetail)}
+            onClick={() => handleOpenDiscardedDetail({ ...(selectedCompany as unknown as DiscardedCompanyDetail), precio_cierre_P0: selectedLivePrice, currency: selectedCurrencyCode, currency_symbol: selectedCurrSym })}
             className="p-3.5 rounded-2xl bg-gradient-to-r from-cardSecondary to-card border border-borderMedium flex items-center justify-between shadow-sm cursor-grab active:cursor-grabbing hover:border-accentSky/60 hover:shadow-lg transition group"
             title="Arrastra para poner en seguimiento (margen derecho) o a Mis Compras · Clic para ver auditoría completa"
           >
@@ -1049,7 +1065,7 @@ export const FundamentalColumn: React.FC<FundamentalColumnProps> = ({
               </div>
               <div className="flex items-center space-x-3 mt-1.5 text-xs text-textSecondary font-mono flex-wrap gap-y-1">
                 <span>
-                  Precio Cierre (P₀): <strong className="text-textPrimary">{currSym}{selectedCompany.precio_cierre_P0.toFixed(2)}</strong>
+                  Precio Cierre (P₀): <strong data-testid="hero-card-price" data-currency={selectedCurrencyCode} className="text-textPrimary">{selectedCurrSym}{selectedLivePrice.toFixed(2)}</strong>
                 </span>
                 <span>
                   r: <strong className="text-accentSky">{(selectedCompany.tasa_descuento_r * 100).toFixed(2)}%</strong>
@@ -1176,11 +1192,12 @@ export const FundamentalColumn: React.FC<FundamentalColumnProps> = ({
             <div className="text-[10px] text-textSecondary font-mono hidden sm:flex items-center space-x-2">
               <button
                 type="button"
+                data-testid="hero-card-models-btn"
                 onClick={() => setIsValuationModelsModalOpen(true)}
                 className="px-2 py-0.5 rounded bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/40 text-textPrimary transition cursor-pointer flex items-center gap-1"
                 title="Haz clic para ver el desglose de los Modelos de Valor Intrínseco (DCF / Múltiplos)"
               >
-                <span>Valor Intrínseco:</span> <strong className="text-blue-400 font-bold underline decoration-dotted">{currSym}{((selectedCompany.valor_intrinseco || selectedCompany.resumen_valoracion_11?.fair_value_multimodelo || selectedCompany.fair_value_teorico) ?? selectedCompany.precio_cierre_P0).toFixed(2)}</strong>
+                <span>Valor Intrínseco:</span> <strong data-testid="hero-card-fair-value" className="text-blue-400 font-bold underline decoration-dotted">{selectedCurrSym}{((selectedCompany.valor_intrinseco || selectedCompany.resumen_valoracion_11?.fair_value_multimodelo || selectedCompany.fair_value_teorico) ?? selectedLivePrice).toFixed(2)}</strong>
               </button>
               <span>·</span>
               <button
@@ -1189,10 +1206,10 @@ export const FundamentalColumn: React.FC<FundamentalColumnProps> = ({
                 className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-textPrimary transition cursor-pointer flex items-center gap-1"
                 title="Haz clic para ver el Consenso Institucional de Wall Street (Precios Objetivo 12M)"
               >
-                <span>Target Wall St:</span> <strong className="text-emerald-400 font-bold">{currSym}{(selectedCompany.consenso_analistas?.target_mean ?? selectedCompany.consenso_wall_street ?? selectedCompany.fair_value_teorico ?? selectedCompany.precio_cierre_P0).toFixed(2)}</strong>
+                <span>Target Wall St:</span> <strong className="text-emerald-400 font-bold">{selectedCurrSym}{(selectedCompany.consenso_analistas?.target_mean ?? selectedCompany.consenso_wall_street ?? selectedCompany.fair_value_teorico ?? selectedLivePrice).toFixed(2)}</strong>
               </button>
               <span>·</span>
-              <span>MoS: <strong className="text-statusGreen">{currSym}{(selectedCompany.escenario_neutro.VP_MoS ?? selectedCompany.escenario_neutro.VP_MoS_30).toFixed(2)}</strong></span>
+              <span>MoS: <strong className="text-statusGreen">{selectedCurrSym}{(selectedCompany.escenario_neutro.VP_MoS ?? selectedCompany.escenario_neutro.VP_MoS_30).toFixed(2)}</strong></span>
             </div>
           </div>
 
@@ -1210,10 +1227,10 @@ export const FundamentalColumn: React.FC<FundamentalColumnProps> = ({
               </div>
               <StockPriceChart
                 ticker={selectedCompany.ticker}
-                currency={(selectedCompany.currency === 'EUR' ? 'EUR' : 'USD')}
-                fairValue={selectedCompany.fair_value_teorico ?? selectedCompany.precio_cierre_P0}
+                currency={selectedCurrencyCode}
+                fairValue={selectedCompany.fair_value_teorico ?? selectedLivePrice}
                 mosCeiling={selectedCompany.escenario_neutro.VP_MoS ?? selectedCompany.escenario_neutro.VP_MoS_30}
-                currentPrice={selectedCompany.precio_cierre_P0}
+                currentPrice={selectedLivePrice}
                 initialMode="candles"
                 initialTimeframe="1M"
               />
@@ -1223,6 +1240,7 @@ export const FundamentalColumn: React.FC<FundamentalColumnProps> = ({
           {/* Tarjeta Resumen del Filtro Value (5 Criterios: Invertir o Descartar) */}
           {selectedCompany.filtro_value && (
             <div
+              data-testid="hero-card-value-filter-btn"
               onClick={() => setIsValueFilterModalOpen(true)}
               className={`p-3 rounded-xl border cursor-pointer transition flex items-center justify-between gap-3 ${
                 selectedCompany.filtro_value.apto
@@ -1783,9 +1801,9 @@ export const FundamentalColumn: React.FC<FundamentalColumnProps> = ({
           onClose={() => setIsValuationModelsModalOpen(false)}
           ticker={selectedCompany.ticker}
           companyName={selectedCompany.nombre}
-          currentPrice={selectedCompany.precio_cierre_P0}
-          fairValue={selectedCompany.fair_value_teorico ?? selectedCompany.escenario_neutro.VP_teorico}
-          currencySymbol={currSym}
+          currentPrice={selectedLivePrice}
+          fairValue={selectedCompany.valor_intrinseco ?? selectedCompany.resumen_valoracion_11?.fair_value_multimodelo ?? selectedCompany.fair_value_teorico ?? selectedCompany.escenario_neutro.VP_teorico}
+          currencySymbol={selectedCurrSym}
           initialConsensus={selectedCompany.consenso_analistas}
           initialModels={selectedCompany.modelos_valoracion_11}
           initialSummary={selectedCompany.resumen_valoracion_11}

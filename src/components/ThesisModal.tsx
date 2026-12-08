@@ -1,6 +1,7 @@
 import React from 'react';
 import { X, FileText, CheckCircle, ShieldCheck, AlertCircle } from 'lucide-react';
 import { Pilar1Result } from '../types';
+import { useLiveQuotes } from '../context/LiveQuotesContext';
 
 interface ThesisModalProps {
   isOpen: boolean;
@@ -9,7 +10,15 @@ interface ThesisModalProps {
 }
 
 export const ThesisModal: React.FC<ThesisModalProps> = ({ isOpen, company, onClose }) => {
+  const { getLivePrice, getLiveCurrency } = useLiveQuotes();
   if (!isOpen || !company) return null;
+
+  const liveP0 = getLivePrice(company.ticker, company.precio_cierre_P0);
+  const resolvedCurr = getLiveCurrency(
+    company.ticker,
+    company.currency === 'EUR' || company.currency_symbol === '€' || company.ticker?.endsWith('.MC') ? 'EUR' : 'USD'
+  );
+  const sym = resolvedCurr === 'EUR' ? '€' : '$';
 
   return (
     <div className="fixed inset-0 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4 z-50 animate-fadeIn">
@@ -65,7 +74,7 @@ export const ThesisModal: React.FC<ThesisModalProps> = ({ isOpen, company, onClo
           <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
             <div className="p-2 rounded bg-card border border-borderSubtle">
               <span className="text-textSecondary block">Precio de Cierre (P₀):</span>
-              <span className="text-textPrimary font-bold text-sm">${company.precio_cierre_P0.toFixed(2)}</span>
+              <span data-testid="thesis-modal-price" className="text-textPrimary font-bold text-sm">{sym}{liveP0.toFixed(2)}</span>
             </div>
             <div className="p-2 rounded bg-card border border-borderSubtle">
               <span className="text-textSecondary block">Tasa de Descuento (r CAPM):</span>
@@ -73,7 +82,7 @@ export const ThesisModal: React.FC<ThesisModalProps> = ({ isOpen, company, onClo
             </div>
             <div className="p-2 rounded bg-card border border-borderSubtle">
               <span className="text-textSecondary block">MoS Neutro (g = {(company.escenario_neutro.g * 100).toFixed(1)}%):</span>
-              <span className="text-statusGreen font-bold text-sm">${(company.escenario_neutro.VP_MoS ?? company.escenario_neutro.VP_MoS_30).toFixed(2)}</span>
+              <span data-testid="thesis-modal-mos" className="text-statusGreen font-bold text-sm">{sym}{(company.escenario_neutro.VP_MoS ?? company.escenario_neutro.VP_MoS_30).toFixed(2)}</span>
             </div>
             <div className="p-2 rounded bg-card border border-borderSubtle">
               <span className="text-textSecondary block">Discrepancia Neutra (Δ_neu):</span>

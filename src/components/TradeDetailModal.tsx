@@ -15,6 +15,7 @@ import { PortfolioPosition, PortfolioTrade } from '../types';
 import { StockPriceChart } from './StockPriceChart';
 import { ValuationModelsModal } from './ValuationModelsModal';
 import { calculatePrudentTargetExit } from '../utils/valuation';
+import { useLiveQuotes } from '../context/LiveQuotesContext';
 
 interface TradeDetailModalProps {
   isOpen: boolean;
@@ -42,10 +43,9 @@ export const TradeDetailModal: React.FC<TradeDetailModalProps> = ({
   onDeleteTrade,
   onCloseTrade
 }) => {
-  if (!isOpen || !position) return null;
+  const { getLivePrice, getLiveCurrency } = useLiveQuotes();
 
-  const sym = position.currency === 'EUR' ? '€' : '$';
-  const trades = position.trades || [];
+  const trades = position?.trades || [];
   const primaryTrade = trades[0] || null;
 
   // Estado del trade seleccionado si hay varios
@@ -79,9 +79,16 @@ export const TradeDetailModal: React.FC<TradeDetailModalProps> = ({
   const [customClosingNotes, setCustomClosingNotes] = useState<string>('');
   const [isSubmittingSell, setIsSubmittingSell] = useState(false);
 
+  // Sincronizar trade seleccionado cuando cambia la posición abierta
+  useEffect(() => {
+    if (primaryTrade) {
+      setSelectedTradeId(primaryTrade.id);
+    }
+  }, [position?.ticker, primaryTrade?.id]);
+
   // Cargar valores iniciales del trade activo
   useEffect(() => {
-    if (activeTrade) {
+    if (activeTrade && position) {
       setEditShares(activeTrade.shares.toString());
       setEditBuyPrice(activeTrade.buy_price.toString());
       setEditFees((activeTrade.fees || 0).toString());
@@ -98,20 +105,26 @@ export const TradeDetailModal: React.FC<TradeDetailModalProps> = ({
       setIsEditing(false);
       setConfirmDeleteId(null);
     }
-  }, [activeTrade?.id, position.fair_value]);
+  }, [activeTrade?.id, position?.fair_value]);
 
   useEffect(() => {
     if (isOpen && initialOpenSell && position) {
       setIsSellOpen(true);
-      setCustomSellPrice(position.current_price.toString());
+      const liveSellPrice = getLivePrice(position.ticker, position.current_price);
+      setCustomSellPrice(liveSellPrice.toString());
       if (activeTrade) {
         setSharesToSell(activeTrade.shares.toString());
       }
     }
   }, [isOpen, initialOpenSell, position?.ticker, activeTrade?.id]);
 
+  if (!isOpen || !position) return null;
+
+  const resolvedCurrency = getLiveCurrency(position.ticker, position.currency || (position.ticker.endsWith('.MC') ? 'EUR' : 'USD'));
+  const sym = resolvedCurrency === 'EUR' ? '€' : '$';
+
   // Cálculos dinámicos
-  const currentPrice = position.current_price;
+  const currentPrice = getLivePrice(position.ticker, position.current_price);
   const currentTargetExit = parseFloat(editTargetExit) || (activeTrade?.target_exit_price || position.fair_value || 0);
   const hasReachedExit = currentTargetExit > 0 && currentPrice >= currentTargetExit;
   const distToExitPct = currentTargetExit > 0
@@ -352,7 +365,7 @@ export const TradeDetailModal: React.FC<TradeDetailModalProps> = ({
             </div>
             <div>
               <span className="text-[10px] text-textSecondary block uppercase font-medium">Cotización Actual</span>
-              <span className="text-sm font-bold font-mono text-accentSky">
+              <span data-testid="trade-detail-price" data-currency={resolvedCurrency} className="text-sm font-bold font-mono text-accentSky">
                 {sym}{currentPrice.toFixed(2)}
               </span>
             </div>
@@ -376,6 +389,7 @@ export const TradeDetailModal: React.FC<TradeDetailModalProps> = ({
             </div>
             <button
               type="button"
+              data-testid="trade-detail-valuation-btn"
               onClick={() => setShowValuationModal(true)}
               className="text-left group p-1 -m-1 rounded-lg hover:bg-cardHover transition border border-transparent hover:border-accentSky/30 focus:outline-none"
               title="Click para ver el Consenso Institucional de Analistas y desglose de Fair Value"
@@ -384,7 +398,7 @@ export const TradeDetailModal: React.FC<TradeDetailModalProps> = ({
                 <span>Fair Value (Consenso)</span>
                 <SlidersHorizontal className="w-2.5 h-2.5 text-accentSky opacity-75 group-hover:opacity-100" />
               </span>
-              <span className="text-sm font-bold font-mono text-emerald-400 group-hover:underline">
+              <span data-testid="trade-detail-fair-value" className="text-sm font-bold font-mono text-emerald-400 group-hover:underline">
                 {sym}{position.fair_value ? position.fair_value.toFixed(2) : 'N/A'}
               </span>
             </button>
@@ -393,7 +407,7 @@ export const TradeDetailModal: React.FC<TradeDetailModalProps> = ({
           {/* Gráfico Vectorial Interactivo: Velas Japonesas y Evolución con Rayas Meridianas */}
           <StockPriceChart
             ticker={position.ticker}
-            currency={position.currency}
+            currency={resolvedCurrency}
             buyPrice={activeTrade ? activeTrade.buy_price : position.buy_price}
             targetExitPrice={currentTargetExit > 0 ? currentTargetExit : null}
             fairValue={position.fair_value}
