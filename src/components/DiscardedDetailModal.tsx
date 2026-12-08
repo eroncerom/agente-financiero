@@ -193,7 +193,7 @@ export const DiscardedDetailModal: React.FC<DiscardedDetailModalProps> = ({
             {onBuyTrade && (
               <button
                 type="button"
-                onClick={() => onBuyTrade(company)}
+                onClick={() => onBuyTrade({ ...company, precio_cierre_P0: p0 })}
                 className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-statusGreen hover:bg-statusGreen/90 text-canvas font-bold text-xs shadow-md transition"
                 title={`Registrar compra directa de ${company.ticker} con cotización actual y Fair Value precargados`}
               >
@@ -447,7 +447,7 @@ export const DiscardedDetailModal: React.FC<DiscardedDetailModalProps> = ({
           initialMode="candles"
           initialTimeframe="1M"
           onPriceLoaded={(realPrice) => {
-            if (realPrice > 0 && Math.abs(realPrice - p0) / p0 > 0.05) {
+            if (realPrice > 0 && Math.abs(realPrice - p0) > 0.005) {
               setDynamicLivePrice(realPrice);
             }
           }}
@@ -927,7 +927,7 @@ export const DiscardedDetailModal: React.FC<DiscardedDetailModalProps> = ({
             {onBuyTrade && (
               <button
                 type="button"
-                onClick={() => onBuyTrade(company)}
+                onClick={() => onBuyTrade({ ...company, precio_cierre_P0: p0 })}
                 className="px-3.5 py-1.5 rounded-xl bg-statusGreen hover:bg-statusGreen/90 text-canvas font-bold text-xs shadow-md transition flex items-center space-x-1.5"
                 title={`Registrar compra directa de ${company.ticker}`}
               >

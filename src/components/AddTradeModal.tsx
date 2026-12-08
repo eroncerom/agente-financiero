@@ -172,8 +172,9 @@ export const AddTradeModal: React.FC<AddTradeModalProps> = ({ isOpen, onClose, o
 
       if (initialData.buyPrice && initialData.buyPrice > 0) {
         setBuyPrice(initialData.buyPrice.toString());
-      } else if (initTicker) {
-        // Consultar inmediatamente la cotización en vivo si no vino precio predefinido
+      }
+      if (initTicker) {
+        // Consultar siempre la cotización en vivo al abrir el modal para evitar precios cacheados desfasados
         handleFetchQuote(initTicker);
       }
     }
