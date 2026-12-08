@@ -46,6 +46,70 @@ async function getValidYahooSession() {
   return crumbPromise;
 }
 
+const fxRateCache = new Map();
+const FALLBACK_FX_TO_USD = {
+  USD: 1.0,
+  EUR: 1.09,
+  GBP: 1.27,
+  GBp: 0.0127,
+  CHF: 1.13,
+  JPY: 1 / 152,
+  TWD: 1 / 32.2,
+  DKK: 1 / 6.85,
+  CNY: 1 / 7.25,
+  RMB: 1 / 7.25,
+  HKD: 1 / 7.78,
+  KRW: 1 / 1380,
+  CAD: 1 / 1.38,
+  AUD: 1 / 1.52,
+  SEK: 1 / 10.6,
+  NOK: 1 / 10.8,
+  BRL: 1 / 5.7,
+  INR: 1 / 84.0,
+  MXN: 1 / 19.8,
+  ZAR: 1 / 18.0,
+  ILS: 1 / 3.7,
+  SGD: 1 / 1.34
+};
+
+/**
+ * Obtiene el tipo de cambio en vivo (1 unidad de fromCurr expresada en toCurr)
+ * para normalizar estados financieros de ADRs extranjeros (JPY, TWD, DKK, CNY, EUR...) a la divisa de cotización.
+ */
+async function getCurrencyConversionRate(fromCurr, toCurr) {
+  const from = (fromCurr || 'USD').toUpperCase();
+  const to = (toCurr || 'USD').toUpperCase();
+  if (from === to) return 1.0;
+
+  const pairKey = `${from}_${to}`;
+  const cached = fxRateCache.get(pairKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.rate;
+  }
+
+  try {
+    const symbol = `${from}${to}=X`;
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=5d`;
+    const resp = await fetch(url, { headers: { 'User-Agent': USER_AGENT } });
+    if (resp.ok) {
+      const data = await resp.json();
+      const price = data?.chart?.result?.[0]?.meta?.regularMarketPrice;
+      if (price && Number.isFinite(price) && price > 0) {
+        fxRateCache.set(pairKey, { rate: price, expiresAt: Date.now() + 6 * 3600 * 1000 });
+        return price;
+      }
+    }
+  } catch (err) {
+    console.warn(`[MarketService] Fallback FX para ${from}->${to}:`, err.message);
+  }
+
+  const fromUsd = FALLBACK_FX_TO_USD[from] ?? 1.0;
+  const toUsd = FALLBACK_FX_TO_USD[to] ?? 1.0;
+  const fallbackRate = fromUsd / toUsd;
+  fxRateCache.set(pairKey, { rate: fallbackRate, expiresAt: Date.now() + 3600 * 1000 });
+  return fallbackRate;
+}
+
 /**
  * Calcula la Media del Consenso de Analistas eliminando sesgos extremos (Trimmed Consensus Mean).
  * Si N >= 4 analistas y existen Low/High, descarta matemáticamente la cola inferior (targetLow)
@@ -290,28 +354,47 @@ export async function fetchInstitutionalConsensus(ticker) {
       firmsTargets
     });
 
-    const shares = ks?.sharesOutstanding?.raw ?? ks?.impliedSharesOutstanding?.raw ?? null;
-    const totalDebt = fd?.totalDebt?.raw ?? null;
-    const totalCash = fd?.totalCash?.raw ?? 0;
-    const ebitda = fd?.ebitda?.raw ?? null;
-    const totalRevenue = fd?.totalRevenue?.raw ?? null;
+    const sharesRaw = ks?.sharesOutstanding?.raw ?? ks?.impliedSharesOutstanding?.raw ?? null;
+    const mktCapUsd = sd?.marketCap?.raw ?? null;
+    const currPrice = fd?.currentPrice?.raw ?? sd?.previousClose?.raw ?? null;
+    // Para ADRs extranjeros (ej. TSM, SONY, NVO, BABA), marketCap / currentPrice da el número exacto de ADRs equivalentes
+    const shares = (mktCapUsd && mktCapUsd > 0 && currPrice && currPrice > 0)
+      ? (mktCapUsd / currPrice)
+      : sharesRaw;
+
+    // Conversión FX obligatoria si financialCurrency (moneda de estados financieros: JPY, TWD, DKK, CNY...)
+    // difiere de la moneda de cotización del ticker (USD/EUR). Evita distorsiones de 7x a 150x en ADRs.
+    const finCurr = (fd?.financialCurrency || '').toUpperCase();
+    const quoteCurr = (sd?.currency || (cleanTicker.endsWith('.MC') ? 'EUR' : 'USD')).toUpperCase();
+    let fxRate = 1.0;
+    if (finCurr && quoteCurr && finCurr !== quoteCurr) {
+      fxRate = await getCurrencyConversionRate(finCurr, quoteCurr);
+    }
+
+    const totalDebt = fd?.totalDebt?.raw != null ? fd.totalDebt.raw * fxRate : null;
+    const totalCash = fd?.totalCash?.raw != null ? fd.totalCash.raw * fxRate : 0;
+    const ebitda = fd?.ebitda?.raw != null ? fd.ebitda.raw * fxRate : null;
+    const totalRevenue = fd?.totalRevenue?.raw != null ? fd.totalRevenue.raw * fxRate : null;
     const opMargin = fd?.operatingMargins?.raw ?? null;
-    const ocf = fd?.operatingCashflow?.raw ?? null;
-    const fcf = fd?.freeCashflow?.raw ?? null;
+    const ocf = fd?.operatingCashflow?.raw != null ? fd.operatingCashflow.raw * fxRate : null;
+    const fcf = fd?.freeCashflow?.raw != null ? fd.freeCashflow.raw * fxRate : null;
 
     const netDebt = totalDebt != null ? (totalDebt - totalCash) : null;
     const netDebtPerShare = (netDebt != null && shares && shares > 0) ? Number((netDebt / shares).toFixed(2)) : null;
     const netDebtEbitda = (netDebt != null && ebitda && ebitda > 0) ? Number((netDebt / ebitda).toFixed(2)) : null;
     const ocfPerShare = (ocf != null && shares && shares > 0) ? Number((ocf / shares).toFixed(2)) : null;
     const fcfPerShare = (fcf != null && shares && shares > 0) ? Number((fcf / shares).toFixed(2)) : null;
-    const revPerShare = fd?.revenuePerShare?.raw != null
-      ? Number(fd.revenuePerShare.raw.toFixed(2))
-      : ((totalRevenue != null && shares && shares > 0) ? Number((totalRevenue / shares).toFixed(2)) : null);
+    const revPerShare = (totalRevenue != null && shares && shares > 0)
+      ? Number((totalRevenue / shares).toFixed(2))
+      : (fd?.revenuePerShare?.raw != null ? Number((fd.revenuePerShare.raw * fxRate).toFixed(2)) : null);
     const ebitdaPerShare = (ebitda != null && shares && shares > 0) ? Number((ebitda / shares).toFixed(2)) : null;
     const ebitPerShare = (revPerShare != null && opMargin != null)
       ? Number((revPerShare * opMargin).toFixed(2))
       : (ebitdaPerShare != null ? Number((ebitdaPerShare * 0.84).toFixed(2)) : null);
     const nopatPerShare = ebitPerShare != null ? Number((ebitPerShare * 0.79).toFixed(2)) : null;
+    const bookValuePerShare = (currPrice && currPrice > 0 && ks?.priceToBook?.raw > 0)
+      ? Number((currPrice / ks.priceToBook.raw).toFixed(2))
+      : (ks?.bookValue?.raw != null ? Number((ks.bookValue.raw * fxRate).toFixed(2)) : null);
 
     const resultObj = {
       target_mean: targetMean ? Number(targetMean.toFixed(2)) : null,
@@ -332,7 +415,7 @@ export async function fetchInstitutionalConsensus(ticker) {
       trailing_eps: ks?.trailingEps?.raw != null ? Number(ks.trailingEps.raw.toFixed(2)) : null,
       forward_eps: ks?.forwardEps?.raw != null ? Number(ks.forwardEps.raw.toFixed(2)) : null,
       beta: (ks?.beta?.raw ?? sd?.beta?.raw) != null ? Number((ks?.beta?.raw ?? sd?.beta?.raw).toFixed(3)) : null,
-      book_value_per_share: ks?.bookValue?.raw != null ? Number(ks.bookValue.raw.toFixed(2)) : null,
+      book_value_per_share: bookValuePerShare,
       dividend_rate: sd?.dividendRate?.raw != null ? Number(sd.dividendRate.raw.toFixed(2)) : null,
       roe: fd?.returnOnEquity?.raw != null ? Number(fd.returnOnEquity.raw.toFixed(4)) : null,
       roa: fd?.returnOnAssets?.raw != null ? Number(fd.returnOnAssets.raw.toFixed(4)) : null,
@@ -347,6 +430,9 @@ export async function fetchInstitutionalConsensus(ticker) {
       net_debt_ebitda: netDebtEbitda,
       ocf_per_share: ocfPerShare,
       fcf_per_share: fcfPerShare,
+      financial_currency: finCurr || quoteCurr,
+      quote_currency: quoteCurr,
+      fx_rate_applied: Number(fxRate.toFixed(6)),
       sector: ap?.sector || null,
       industry: ap?.industry || null
     };

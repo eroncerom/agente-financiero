@@ -902,18 +902,41 @@ export function calcular11ModelosValoracion(empresa, p0, rCapm, rf, erp, gn, cur
   const isDefensive = empresa.arquetipo === 'DEFENSIVA_CONSUMO' || sectorStr.includes('Consumer Staples') || sectorStr.includes('Health');
   const isPharma = (empresa.industry || '').includes('Pharma') || (empresa.industry || '').includes('Biotech') || (empresa.industry || '').includes('Drug');
   const isConsultingOrServices = subInd.includes('Consulting') || subInd.includes('IT Consulting') || subInd.includes('Professional Services');
-  const isCyclicHw = (subInd.includes('Storage & Peripherals') || subInd.includes('Semiconductors')) &&
-    ((empresa.forward_eps || 0) / Math.max(0.5, Math.abs(empresa.eps_diluted || 1)) > 1.8);
+  const isCyclicHw = (
+    subInd.includes('Storage & Peripherals') ||
+    (subInd.includes('Semiconductors') && Number(empresa.operating_margin || 0) < 0.30 && Number(empresa.roic || 0) < 0.28)
+  ) && ((empresa.forward_eps || 0) / Math.max(0.5, Math.abs(empresa.eps_diluted || 1)) > 1.8);
+  const isHeavyCyclicalTransport = !isBankOrIns && (
+    subInd.includes('Airline') || (empresa.industry || '').includes('Airline') ||
+    subInd.includes('Automobile') || subInd.includes('Cruise')
+  );
+  const isExtremeLeverage = !isBankOrIns && !isReit && netDebt > p0 * 1.5;
   const isEnergySector = sectorStr === 'Energy' || sectorStr.includes('Energy') ||
     subInd.includes('Oil & Gas') || subInd.includes('Petroleum') ||
     empresa.arquetipo === 'CICLICA_COMMODITY' || (empresa.arquetipo === 'CICLICA_INDUSTRIAL' && (sectorStr.includes('Energy') || subInd.includes('Oil')));
   const isOilGasEp = isEnergySector && (subInd.includes('Exploration & Production') || subInd.includes('E&P'));
   const isOilGasRefining = isEnergySector && (subInd.includes('Refining & Marketing') || subInd.includes('Refining'));
   const isOilGasIntegrated = isEnergySector && (subInd.includes('Integrated Oil') || (subInd.includes('Integrated') && subInd.includes('Gas')));
+  const revGrowthPct = Math.max(
+    Number(empresa.rev_growth_yoy || 0),
+    Number(empresa.rev_cagr_3y || 0),
+    Number(empresa._liveConsensus?.revenue_growth || 0) * 100
+  );
+  const isEarningsInflection = (Number(empresa.eps_diluted || 0) <= 0) ||
+    ((p0 / Math.max(0.01, Number(empresa.eps_diluted || 0))) >= 45) ||
+    Boolean(empresa._fcf_capex_negative);
+  const isHyperGrowth = !isBankOrIns && !isReitOrUtil && !isDefensive && !isEnergySector && !isCyclicHw &&
+    !isHeavyCyclicalTransport && !isExtremeLeverage &&
+    empresa.arquetipo !== 'GESTORA_ACTIVOS' && empresa.arquetipo !== 'HOLDING_CONGLOMERADO' &&
+    revGrowthPct >= 30 && isEarningsInflection &&
+    ((empresa.forward_eps > 0 && empresa.forward_eps > Math.max(0.01, Number(empresa.eps_diluted || 0)) * 1.6) || Boolean(empresa._fcf_capex_negative));
 
-  const keEff = isEnergySector ? Math.max(0.096, ke + 0.016) : ke;
-  const waccEff = isEnergySector ? Math.max(0.080, wacc + 0.012) : wacc;
-  const gnEff = isEnergySector ? 0.015 : gnSafe;
+  const leverageEquityPremium = isExtremeLeverage ? Math.min(0.032, ((netDebt / Math.max(1, p0)) - 1.5) * 0.012) : 0;
+  const keEff = (isEnergySector ? Math.max(0.096, ke + 0.016) : ke) + leverageEquityPremium;
+  const waccEff = isEnergySector
+    ? Math.max(0.080, wacc + 0.012)
+    : (isExtremeLeverage ? Math.max(wacc + 0.014, 0.086) : wacc);
+  const gnEff = isEnergySector ? 0.015 : (isExtremeLeverage ? Math.min(gnSafe, 0.015) : gnSafe);
 
   // 1. Métricas Fundamentales por Acción Normalizadas
   const epsTtm = empresa.eps_diluted > 0 ? Number(empresa.eps_diluted) : Number(empresa.D1_o_FCFA1 || 0);
@@ -934,6 +957,10 @@ export function calcular11ModelosValoracion(empresa, p0, rCapm, rf, erp, gn, cur
     }
   } else if (isDefensive || isUtil) {
     epsSust = epsFwd > epsTtm ? (0.70 * epsTtm + 0.30 * Math.min(epsFwd, epsTtm * 1.18)) : epsTtm;
+  } else if (isHyperGrowth && epsFwd > epsTtm) {
+    // En compañías de hipercrecimiento / post-IPO (>=30% ingresos YoY), el BPA TTM histórico está deprimido
+    // por inversión/escala inicial; ponderamos predominantemente la capacidad de generación forward (85%).
+    epsSust = 0.15 * epsTtm + 0.85 * epsFwd;
   } else if (epsFwd > epsTtm) {
     epsSust = 0.55 * epsTtm + 0.45 * Math.min(epsFwd, epsTtm * 1.35);
   } else if (epsFwd > 0 && epsFwd < epsTtm * 0.85) {
@@ -944,12 +971,18 @@ export function calcular11ModelosValoracion(empresa, p0, rCapm, rf, erp, gn, cur
     ? Number(empresa.affo_per_share || empresa.fcf_per_share || empresa.D1_o_FCFA1 || epsSust)
     : Number(empresa.fcf_per_share > 0 ? empresa.fcf_per_share : (empresa.owner_cf_per_share > 0 ? empresa.owner_cf_per_share : (empresa.D1_o_FCFA1 > 0 ? empresa.D1_o_FCFA1 : epsSust * 0.90)));
   let lfcf = fcfRaw;
-  if (isCyclicHw) {
+  if (isHyperGrowth && (empresa._fcf_capex_negative || !(empresa.fcf_per_share > 0))) {
+    // Cuando el FCF GAAP es negativo por Capex expansivo masivo en hipercrecimiento,
+    // proyectamos Owner Earnings normalizado (92% del BPA sostenible) en lugar de proxies sintéticos sobre precio.
+    lfcf = Number((epsSust * 0.92).toFixed(2));
+  } else if (isCyclicHw) {
     lfcf = 0.35 * Math.min(fcfRaw, epsSust * 1.15) + 0.65 * (epsSust * 0.96);
   } else if (epsSust > 0 && fcfRaw < epsSust * 0.65 && !isBankOrIns && !isReit) {
     lfcf = 0.35 * fcfRaw + 0.65 * (epsSust * 0.90);
   } else if (epsSust > 0 && fcfRaw > epsSust * 1.35 && !isReit) {
-    lfcf = 0.45 * fcfRaw + 0.55 * (epsSust * 1.12);
+    // Proteger frente a distorsiones de float financiero / capital circulante extremo (ej. fintechs con depósitos en OCF como MELI)
+    const fcfCapped = Math.min(fcfRaw, epsSust * 1.85);
+    lfcf = 0.45 * fcfCapped + 0.55 * (epsSust * 1.12);
   }
 
   const taxRate = 0.20;
@@ -957,14 +990,17 @@ export function calcular11ModelosValoracion(empresa, p0, rCapm, rf, erp, gn, cur
   const debtCapService = netDebt > 0 ? netDebt * wacc * 0.85 : 0;
   const ufcf = lfcf + debtServiceAfterTax;
   const ufcfForEvMult = lfcf + debtCapService;
-  const nopat = (empresa.nopat_per_share > 0 && !isCyclicHw ? (0.5 * Number(empresa.nopat_per_share) + 0.5 * epsSust) : epsSust) + debtCapService;
-  const ebit = (empresa.ebit_per_share > 0 && !isCyclicHw)
+  const nopat = (empresa.nopat_per_share > 0 && !isCyclicHw && !isHyperGrowth ? (0.5 * Number(empresa.nopat_per_share) + 0.5 * epsSust) : epsSust) + debtCapService;
+  const ebit = (empresa.ebit_per_share > 0 && !isCyclicHw && !isHyperGrowth)
     ? Math.max(Number(empresa.ebit_per_share), (nopat / (1 - taxRate)) * 0.90)
     : (nopat / (1 - taxRate));
-  const ebitda = (empresa.ebitda_per_share > 0 && !isCyclicHw)
+  const ebitda = (empresa.ebitda_per_share > 0 && !isCyclicHw && !isHyperGrowth)
     ? Math.max(Number(empresa.ebitda_per_share), ebit * 1.16)
     : (ebit * 1.20);
-  const rev = empresa.revenue_per_share > 0 ? Number(empresa.revenue_per_share) : (ebit > 0 ? ebit / (isDefensive ? 0.21 : 0.17) : 0);
+  const revRaw = empresa.revenue_per_share > 0 ? Number(empresa.revenue_per_share) : (ebit > 0 ? ebit / (isDefensive ? 0.21 : 0.17) : 0);
+  const rev = (isHyperGrowth && revRaw > 0)
+    ? Number((revRaw * (1 + Math.min(0.65, (revGrowthPct / 100) * 0.55))).toFixed(2))
+    : revRaw;
   const bv = Number(empresa.book_value_per_share ?? empresa.tbv_per_share ?? 0);
   const div = Number(empresa.dividend_rate || 0);
 
@@ -974,12 +1010,19 @@ export function calcular11ModelosValoracion(empresa, p0, rCapm, rf, erp, gn, cur
     g1 = Math.min(0.032, Math.max(0.015, g1 * 0.45));
   } else if (isCyclicHw) {
     g1 = Math.min(0.065, Math.max(0.035, g1));
+  } else if (isHeavyCyclicalTransport) {
+    g1 = Math.min(0.055, Math.max(0.025, g1 * 0.45));
+  } else if (isExtremeLeverage) {
+    g1 = Math.min(0.020, Math.max(0.010, g1 * 0.50));
   } else if (isConsultingOrServices) {
     g1 = Math.min(0.060, Math.max(0.035, g1));
   } else if (isReitOrUtil) {
     g1 = Math.min(0.035, Math.max(0.020, g1));
   } else if (isDefensive) {
     g1 = Math.min(isPharma ? 0.035 : 0.045, Math.max(0.020, g1));
+  } else if (isHyperGrowth) {
+    // Hipercrecimiento validado (>=30% ingresos YoY): techo prudente del 25% a 5 años con convergencia lineal a gn=2.5%
+    g1 = Math.min(0.25, Math.max(0.16, (revGrowthPct / 100) * 0.28));
   } else if (!isBankOrIns) {
     const fwdG = (epsFwd > epsTtm && epsTtm > 0) ? (epsFwd - epsTtm) / epsTtm : 0;
     const roicG = (empresa.roic > 0 && empresa.reinvestment_rate > 0) ? empresa.roic * empresa.reinvestment_rate : (empresa.roic > 0.22 ? empresa.roic * 0.30 : 0);
@@ -1002,8 +1045,22 @@ export function calcular11ModelosValoracion(empresa, p0, rCapm, rf, erp, gn, cur
   // Multiplicadores DCF Intrínsecos Base (Valor Actual de 1 unidad de flujo)
   const multEqIntrRaw = calcularValorDCF3Etapas(1, keEff, g1, gnEff).fairValue;
   const multEvIntrRaw = calcularValorDCF3Etapas(1, waccEff, g1, gnEff).fairValue;
-  const multEqIntr = isOilGasEp ? Math.min(9.5, multEqIntrRaw) : (isOilGasRefining ? Math.min(10.2, multEqIntrRaw) : (isOilGasIntegrated ? Math.min(12.5, multEqIntrRaw) : (isCyclicHw ? Math.min(16.8, multEqIntrRaw) : (isConsultingOrServices ? Math.min(16.2, multEqIntrRaw) : (isDefensive ? Math.min(19.5, multEqIntrRaw) : multEqIntrRaw)))));
-  const multEvIntr = isOilGasEp ? Math.min(6.2, multEvIntrRaw) : (isOilGasRefining ? Math.min(6.8, multEvIntrRaw) : (isOilGasIntegrated ? Math.min(8.0, multEvIntrRaw) : (isCyclicHw ? Math.min(16.0, multEvIntrRaw) : (isConsultingOrServices ? Math.min(15.5, multEvIntrRaw) : (isDefensive ? Math.min(18.5, multEvIntrRaw) : multEvIntrRaw)))));
+  const multEqIntr = isOilGasEp ? Math.min(9.5, multEqIntrRaw)
+    : (isOilGasRefining ? Math.min(10.2, multEqIntrRaw)
+      : (isOilGasIntegrated ? Math.min(12.5, multEqIntrRaw)
+        : (isExtremeLeverage ? Math.min(8.5, multEqIntrRaw)
+          : (isHeavyCyclicalTransport ? Math.min(11.5, multEqIntrRaw)
+            : (isCyclicHw ? Math.min(16.8, multEqIntrRaw)
+              : (isConsultingOrServices ? Math.min(16.2, multEqIntrRaw)
+                : (isDefensive ? Math.min(19.5, multEqIntrRaw) : multEqIntrRaw)))))));
+  const multEvIntr = isOilGasEp ? Math.min(6.2, multEvIntrRaw)
+    : (isOilGasRefining ? Math.min(6.8, multEvIntrRaw)
+      : (isOilGasIntegrated ? Math.min(8.0, multEvIntrRaw)
+        : (isExtremeLeverage ? Math.min(9.8, multEvIntrRaw)
+          : (isHeavyCyclicalTransport ? Math.min(10.5, multEvIntrRaw)
+            : (isCyclicHw ? Math.min(16.0, multEvIntrRaw)
+              : (isConsultingOrServices ? Math.min(15.5, multEvIntrRaw)
+                : (isDefensive ? Math.min(18.5, multEvIntrRaw) : multEvIntrRaw)))))));
 
   // --- MODELO 1: Precio/Ventas (P/S) ---
   const netMarginActual = rev > 0 ? Math.max(0.03, Math.min(0.42, epsSust / rev)) : 0.12;
@@ -1021,7 +1078,8 @@ export function calcular11ModelosValoracion(empresa, p0, rCapm, rf, erp, gn, cur
   const vPS = (!isBankOrIns && rev > 0) ? Number((rev * fairPS).toFixed(2)) : null;
 
   // --- MODELO 2: PER (P/E) ---
-  const peHist = epsSust > 0 ? Math.min(38, Math.max(8, refPriceHist / epsSust)) : multEqIntr;
+  const peHistMax = isHyperGrowth ? 52 : 38;
+  const peHist = epsSust > 0 ? Math.min(peHistMax, Math.max(8, refPriceHist / epsSust)) : multEqIntr;
   let fairPE = isOilGasEp
     ? Math.min(9.8, Math.max(7.5, 0.65 * 8.6 + 0.35 * Math.min(10.5, peHist)))
     : (isOilGasRefining
@@ -1035,7 +1093,8 @@ export function calcular11ModelosValoracion(empresa, p0, rCapm, rf, erp, gn, cur
   const vPE = epsSust > 0 ? Number((epsSust * fairPE).toFixed(2)) : null;
 
   // --- MODELO 3: Precio/LFCF (P/LFCF) ---
-  const plfcfHist = lfcf > 0 ? Math.min(40, Math.max(8, refPriceHist / lfcf)) : multEqIntr * 1.04;
+  const plfcfHistMax = isHyperGrowth ? 54 : 40;
+  const plfcfHist = lfcf > 0 ? Math.min(plfcfHistMax, Math.max(8, refPriceHist / lfcf)) : multEqIntr * 1.04;
   const fairPLFCF = isOilGasEp
     ? Math.min(9.8, Math.max(7.2, 0.65 * 8.5 + 0.35 * Math.min(10.8, plfcfHist)))
     : (isOilGasRefining
@@ -1078,7 +1137,8 @@ export function calcular11ModelosValoracion(empresa, p0, rCapm, rf, erp, gn, cur
   const vEVS = (!isBankOrIns && rev > 0) ? Number(Math.max(0, rev * fairEVS - netDebt).toFixed(2)) : null;
 
   // --- MODELO 6: EV/FCF ---
-  const evfcfHist = ufcfForEvMult > 0 ? Math.min(42, Math.max(8, refEvHist / ufcfForEvMult)) : multEvIntr * 1.05;
+  const evfcfHistMax = isHyperGrowth ? 56 : 42;
+  const evfcfHist = ufcfForEvMult > 0 ? Math.min(evfcfHistMax, Math.max(8, refEvHist / ufcfForEvMult)) : multEvIntr * 1.05;
   const fairEVFCF = isOilGasEp
     ? Math.min(9.2, Math.max(6.8, 0.65 * 8.0 + 0.35 * Math.min(9.8, evfcfHist)))
     : (isOilGasRefining
@@ -1091,7 +1151,8 @@ export function calcular11ModelosValoracion(empresa, p0, rCapm, rf, erp, gn, cur
   // --- MODELO 7: EV/EBITDA ---
   const daRatio = ebitda > 0 && ebit > 0 ? Math.max(0.58, Math.min(0.88, (ebit / ebitda) * 0.96)) : 0.78;
   const evebitdaIntr = multEvIntr * (1 - taxRate) * daRatio;
-  const evebitdaHist = ebitda > 0 ? Math.min(32, Math.max(6, refEvHist / ebitda)) : evebitdaIntr;
+  const evebitdaHistMax = isHyperGrowth ? 44 : 32;
+  const evebitdaHist = ebitda > 0 ? Math.min(evebitdaHistMax, Math.max(6, refEvHist / ebitda)) : evebitdaIntr;
   const fairEVEBITDA = isOilGasEp
     ? Math.min(5.0, Math.max(3.6, 0.65 * 4.2 + 0.35 * Math.min(5.5, evebitdaHist)))
     : (isOilGasRefining
@@ -1103,7 +1164,8 @@ export function calcular11ModelosValoracion(empresa, p0, rCapm, rf, erp, gn, cur
 
   // --- MODELO 8: EV/EBIT ---
   const evebitIntr = multEvIntr * (1 - taxRate) * 1.02;
-  const evebitHist = ebit > 0 ? Math.min(36, Math.max(7, refEvHist / ebit)) : evebitIntr;
+  const evebitHistMax = isHyperGrowth ? 48 : 36;
+  const evebitHist = ebit > 0 ? Math.min(evebitHistMax, Math.max(7, refEvHist / ebit)) : evebitIntr;
   const fairEVEBIT = isOilGasEp
     ? Math.min(8.0, Math.max(5.5, 0.65 * 6.6 + 0.35 * Math.min(8.5, evebitHist)))
     : (isOilGasRefining
@@ -2180,11 +2242,13 @@ export async function auditarActivoCompleto(ticker, mosDiscount = 0.25) {
         ?? getTtmMetric(dive.cash_investment_and_conversion, 'fcf_per_share');
       return {
         company_name: dive.company_name,
+        currency: (dive.currency || 'USD').toUpperCase(),
         latest_period: dive.latest_period,
         roic: roicPct != null ? Number((roicPct / 100).toFixed(4)) : null,
         roe: roePct != null ? Number((roePct / 100).toFixed(4)) : null,
         fcf_margin_pct: fcfMarginPct,
         fcf_per_share: (fcfPerShare != null && fcfPerShare > 0) ? Number(fcfPerShare.toFixed(2)) : null,
+        rev_growth_yoy: dive.operational_momentum?.rev_growth_yoy ?? null,
         rev_cagr_3y: dive.operational_momentum?.rev_cagr_3y ?? null,
         net_debt_to_ebitda: dive.risk_assessment?.net_debt_to_ebitda?.value ?? null,
         altman_z_score: dive.risk_assessment?.altman_z ?? dive.risk_assessment?.altman_z_score?.value ?? null
@@ -2255,6 +2319,7 @@ export async function auditarActivoCompleto(ticker, mosDiscount = 0.25) {
       operating_margin: emp.operating_margin ?? liveConsensus?.operating_margin ?? null,
       roic: secLive?.roic ?? emp.roic ?? null,
       roe: secLive?.roe ?? emp.roe ?? liveConsensus?.roe ?? null,
+      rev_growth_yoy: secLive?.rev_growth_yoy ?? emp.rev_growth_yoy ?? null,
       rev_cagr_3y: secLive?.rev_cagr_3y ?? emp.rev_cagr_3y ?? null,
       altman_z_score: secLive?.altman_z_score ?? emp.altman_z_score ?? null,
       _liveConsensus: liveConsensus
@@ -2310,22 +2375,44 @@ export async function auditarActivoCompleto(ticker, mosDiscount = 0.25) {
   }
 
   const isMatureDividendPayer = divSum > 0 && (divSum / p0) >= 0.0275;
-  let secFcfShare = secLive?.fcf_per_share
+  const secFcfSameCurr = (secLive?.fcf_per_share > 0 && (!secLive.currency || secLive.currency === (isSpanish ? 'EUR' : 'USD')))
+    ? secLive.fcf_per_share
+    : null;
+  const hasRealPositiveFcf = Boolean(
+    secFcfSameCurr ||
+    (liveConsensus?.fcf_per_share && liveConsensus.fcf_per_share > 0) ||
+    (emp?.fcf_per_share && emp.fcf_per_share > 0)
+  );
+  const revGrowthExtPct = Math.max(
+    Number(secLive?.rev_growth_yoy || 0),
+    Number(secLive?.rev_cagr_3y || 0),
+    Number(liveConsensus?.revenue_growth || 0) * 100
+  );
+  const isFwdHyperInflection = Boolean(
+    liveConsensus?.forward_eps > 0 &&
+    revGrowthExtPct >= 30 &&
+    (!liveConsensus?.trailing_eps || liveConsensus.forward_eps > liveConsensus.trailing_eps * 1.6)
+  );
+
+  let secFcfShare = secFcfSameCurr
     ?? liveConsensus?.fcf_per_share
     ?? emp?.fcf_per_share
+    ?? (isFwdHyperInflection ? Number((liveConsensus.forward_eps * 0.90).toFixed(2)) : null)
     ?? liveConsensus?.trailing_eps
     ?? liveConsensus?.forward_eps
     ?? (liveConsensus?.ocf_per_share > 0 ? Number((liveConsensus.ocf_per_share * 0.78).toFixed(2)) : null)
     ?? (emp?.ocf_per_share > 0 ? Number((emp.ocf_per_share * 0.78).toFixed(2)) : null);
 
-  // Ajuste ADR multi-acción (ej. TSM 1 ADR = 5 acciones ordinarias en 20-F): si el margen FCF SEC es >15% pero el FCF/acción reportado es <1.2% del precio del ADR
-  if (secFcfShare && (secFcfShare / p0) < 0.012 && (secLive?.fcf_margin_pct || 0) >= 15) {
+  // Ajuste ADR multi-acción solo cuando la moneda SEC coincide con USD pero el 20-F reporta por acción ordinaria
+  if (secFcfSameCurr && (secFcfShare / p0) < 0.012 && (secLive?.fcf_margin_pct || 0) >= 15) {
     secFcfShare = Number((secFcfShare * 5).toFixed(2));
   }
 
-  const cfBase = (secFcfShare && secFcfShare > 0 && (secFcfShare / p0) >= 0.015)
-    ? Number(secFcfShare.toFixed(2))
-    : (isMatureDividendPayer ? Number(divSum.toFixed(2)) : Number((p0 * 0.045).toFixed(2)));
+  const cfBase = (isFwdHyperInflection && !hasRealPositiveFcf)
+    ? Number((liveConsensus.forward_eps * 0.90).toFixed(2))
+    : ((secFcfShare && secFcfShare > 0 && (secFcfShare / p0) >= 0.015)
+      ? Number(secFcfShare.toFixed(2))
+      : (isMatureDividendPayer ? Number(divSum.toFixed(2)) : Number((p0 * 0.045).toFixed(2))));
   const hasDividends = isMatureDividendPayer;
 
   const rawBeta = emp?.beta ?? liveConsensus?.beta ?? 1.0;
@@ -2390,7 +2477,10 @@ export async function auditarActivoCompleto(ticker, mosDiscount = 0.25) {
     fifty_two_week_high: high52,
     dividend_rate: Number(divSum.toFixed(2)),
     D1_o_FCFA1: cfBase,
-    fcf_per_share: liveConsensus?.fcf_per_share ?? secLive?.fcf_per_share ?? cfBase,
+    fcf_per_share: hasRealPositiveFcf ? (liveConsensus?.fcf_per_share ?? secFcfSameCurr ?? emp?.fcf_per_share ?? cfBase) : (isFwdHyperInflection ? null : cfBase),
+    _fcf_capex_negative: !hasRealPositiveFcf && isFwdHyperInflection,
+    rev_growth_yoy: secLive?.rev_growth_yoy ?? (liveConsensus?.revenue_growth != null ? Number((liveConsensus.revenue_growth * 100).toFixed(1)) : null),
+    rev_cagr_3y: secLive?.rev_cagr_3y ?? null,
     ocf_per_share: ocfShareLive,
     eps_diluted: epsTtmLive,
     forward_eps: epsFwdLive,
